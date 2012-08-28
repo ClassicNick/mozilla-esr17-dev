@@ -113,6 +113,7 @@ WebappsRegistry.prototype = {
   _getOrigin: function(aURL) {
     let uri = Services.io.newURI(aURL, null, null);
     return uri.prePath;
+<<<<<<< HEAD
   },
 
   _validateScheme: function(aURL) {
@@ -123,6 +124,8 @@ WebappsRegistry.prototype = {
         Cr.NS_ERROR_FAILURE
       );
     }
+=======
+>>>>>>> ee94a9f... Bug 768868 - App manifest should support application type [r=vingtetun]
   },
 
   // mozIDOMApplicationRegistry implementation
