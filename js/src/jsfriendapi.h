@@ -287,9 +287,6 @@ AreGCGrayBitsValid(JSRuntime *rt);
 extern JS_FRIEND_API(void)
 UnmarkGrayGCThingRecursively(void *thing, JSGCTraceKind kind);
 
-extern JS_FRIEND_API(JSCompartment*)
-GetGCThingCompartment(void *thing);
-
 typedef void
 (*GCThingCallback)(void *closure, void *gcthing);
 
