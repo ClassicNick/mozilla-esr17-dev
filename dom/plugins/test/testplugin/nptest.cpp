@@ -57,6 +57,8 @@
 #include <pthread.h>
 #endif
 
+#include "mozilla/NullPtr.h"
+
 using namespace std;
 
 #define PLUGIN_VERSION     "1.0.0.0"
@@ -543,9 +545,9 @@ drawAsyncBitmapColor(InstanceData* instanceData)
 {
   NPP npp = instanceData->npp;
 
-  PRUint32 *pixelData = (PRUint32*)instanceData->backBuffer->bitmap.data;
+  uint32_t *pixelData = (uint32_t*)instanceData->backBuffer->bitmap.data;
 
-  PRUint32 rgba = instanceData->scriptableObject->drawColor;
+  uint32_t rgba = instanceData->scriptableObject->drawColor;
 
   unsigned char subpixels[4];
   subpixels[0] = rgba & 0xFF;
@@ -553,13 +555,13 @@ drawAsyncBitmapColor(InstanceData* instanceData)
   subpixels[2] = (rgba & 0xFF0000) >> 16;
   subpixels[3] = (rgba & 0xFF000000) >> 24;
 
-  subpixels[0] = PRUint8(float(subpixels[3] * subpixels[0]) / 0xFF);
-  subpixels[1] = PRUint8(float(subpixels[3] * subpixels[1]) / 0xFF);
-  subpixels[2] = PRUint8(float(subpixels[3] * subpixels[2]) / 0xFF);
-  PRUint32 premultiplied;
+  subpixels[0] = uint8_t(float(subpixels[3] * subpixels[0]) / 0xFF);
+  subpixels[1] = uint8_t(float(subpixels[3] * subpixels[1]) / 0xFF);
+  subpixels[2] = uint8_t(float(subpixels[3] * subpixels[2]) / 0xFF);
+  uint32_t premultiplied;
   memcpy(&premultiplied, subpixels, sizeof(premultiplied));
 
-  for (PRUint32* lastPixel = pixelData + instanceData->backBuffer->size.width * instanceData->backBuffer->size.height;
+  for (uint32_t* lastPixel = pixelData + instanceData->backBuffer->size.width * instanceData->backBuffer->size.height;
 	pixelData < lastPixel;
 	++pixelData) {
     *pixelData = premultiplied;
@@ -569,6 +571,32 @@ drawAsyncBitmapColor(InstanceData* instanceData)
   NPAsyncSurface *oldFront = instanceData->frontBuffer;
   instanceData->frontBuffer = instanceData->backBuffer;
   instanceData->backBuffer = oldFront;
+}
+
+static bool bug813906(NPP npp, const char* const function, const char* const url, const char* const frame)
+{
+  NPObject *windowObj = nullptr;
+  NPError err = NPN_GetValue(npp, NPNVWindowNPObject, &windowObj);
+  if (err != NPERR_NO_ERROR) {
+    return false;
+  }
+
+  NPVariant result;
+  bool res = NPN_Invoke(npp, windowObj, NPN_GetStringIdentifier(function), nullptr, 0, &result);
+  NPN_ReleaseObject(windowObj);
+  if (!res) {
+    return false;
+  }
+
+  NPN_ReleaseVariantValue(&result);
+
+  err = NPN_GetURL(npp, url, frame);
+  if (err != NPERR_NO_ERROR) {
+    err = NPN_GetURL(npp, "about:blank", frame);
+    return false;
+  }
+
+  return true;
 }
 
 //
@@ -781,6 +809,7 @@ NPP_New(NPMIMEType pluginType, NPP instance, uint16_t mode, int16_t argc, char* 
   instanceData->frontBuffer = NULL;
   instanceData->backBuffer = NULL;
   instanceData->mouseUpEventCount = 0;
+  instanceData->bugMode = -1;
   instance->pdata = instanceData;
 
   TestNPObject* scriptableObject = (TestNPObject*)NPN_CreateObject(instance, &sNPClass);
@@ -911,6 +940,9 @@ NPP_New(NPMIMEType pluginType, NPP instance, uint16_t mode, int16_t argc, char* 
     if (!strcmp(argn[i], "closestream")) {
       instanceData->closeStream = true;
     }
+    if (strcmp(argn[i], "bugmode") == 0) {
+      instanceData->bugMode = atoi(argv[i]);
+    }
   }
 
   if (!browserSupportsWindowless || !pluginSupportsWindowlessMode()) {
@@ -1001,6 +1033,10 @@ NPP_New(NPMIMEType pluginType, NPP instance, uint16_t mode, int16_t argc, char* 
     if (err != NPERR_NO_ERROR) {
       instanceData->err << "NPN_GetURLNotify returned " << err;
     }
+  }
+
+  if ((instanceData->bugMode == 813906) && instanceData->frame.length()) {
+    bug813906(instance, "f", "browser.xul", instanceData->frame.c_str());
   }
 
   return NPERR_NO_ERROR;

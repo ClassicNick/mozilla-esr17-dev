@@ -89,6 +89,9 @@
 //                                                       + uint32 subChunk
 //    16-byte MD5 of all preceding data
 
+// Name of the SafeBrowsing store
+#define STORE_SUFFIX ".sbstore"
+
 // NSPR_LOG_MODULES=UrlClassifierDbService:5
 extern PRLogModuleInfo *gUrlClassifierDbServiceLog;
 #if defined(PR_LOGGING)
@@ -99,14 +102,26 @@ extern PRLogModuleInfo *gUrlClassifierDbServiceLog;
 #define LOG_ENABLED() (false)
 #endif
 
+// Either the return was successful or we call the Reset function.
+// Used while reading in the store.
+#define SUCCESS_OR_RESET(res)                                             \
+  do {                                                                    \
+    nsresult __rv = res; /* Don't evaluate |res| more than once */        \
+    if (NS_FAILED(__rv)) {                                                \
+      NS_WARNING("SafeBrowsing store corrupted or out of date.");         \
+      Reset();                                                            \
+      return __rv;                                                        \
+    }                                                                     \
+  } while(0)
+
 namespace mozilla {
 namespace safebrowsing {
 
 const uint32 STORE_MAGIC = 0x1231af3b;
-const uint32 CURRENT_VERSION = 2;
+const uint32 CURRENT_VERSION = 3;
 
 void
-TableUpdate::NewAddPrefix(PRUint32 aAddChunk, const Prefix& aHash)
+TableUpdate::NewAddPrefix(uint32_t aAddChunk, const Prefix& aHash)
 {
   AddPrefix *add = mAddPrefixes.AppendElement();
   add->addChunk = aAddChunk;
@@ -114,7 +129,7 @@ TableUpdate::NewAddPrefix(PRUint32 aAddChunk, const Prefix& aHash)
 }
 
 void
-TableUpdate::NewSubPrefix(PRUint32 aAddChunk, const Prefix& aHash, PRUint32 aSubChunk)
+TableUpdate::NewSubPrefix(uint32_t aAddChunk, const Prefix& aHash, uint32_t aSubChunk)
 {
   SubPrefix *sub = mSubPrefixes.AppendElement();
   sub->addChunk = aAddChunk;
@@ -123,7 +138,7 @@ TableUpdate::NewSubPrefix(PRUint32 aAddChunk, const Prefix& aHash, PRUint32 aSub
 }
 
 void
-TableUpdate::NewAddComplete(PRUint32 aAddChunk, const Completion& aHash)
+TableUpdate::NewAddComplete(uint32_t aAddChunk, const Completion& aHash)
 {
   AddComplete *add = mAddCompletes.AppendElement();
   add->addChunk = aAddChunk;
@@ -131,7 +146,7 @@ TableUpdate::NewAddComplete(PRUint32 aAddChunk, const Completion& aHash)
 }
 
 void
-TableUpdate::NewSubComplete(PRUint32 aAddChunk, const Completion& aHash, PRUint32 aSubChunk)
+TableUpdate::NewSubComplete(uint32_t aAddChunk, const Completion& aHash, uint32_t aSubChunk)
 {
   SubComplete *sub = mSubCompletes.AppendElement();
   sub->addChunk = aAddChunk;
@@ -160,13 +175,11 @@ HashStore::Reset()
   nsresult rv = mStoreDirectory->Clone(getter_AddRefs(storeFile));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(".sbstore"));
+  rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(STORE_SUFFIX));
   NS_ENSURE_SUCCESS(rv, rv);
 
   rv = storeFile->Remove(false);
   NS_ENSURE_SUCCESS(rv, rv);
-
-  Clear();
 
   return NS_OK;
 }
@@ -179,9 +192,9 @@ HashStore::CheckChecksum(nsIFile* aStoreFile)
   nsCAutoString hash;
   nsCAutoString compareHash;
   char *data;
-  PRUint32 read;
+  uint32_t read;
 
-  PRInt64 fileSize;
+  int64_t fileSize;
   nsresult rv = aStoreFile->GetFileSize(&fileSize);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -189,7 +202,7 @@ HashStore::CheckChecksum(nsIFile* aStoreFile)
     return NS_ERROR_FAILURE;
   }
 
-  rv = CalculateChecksum(hash, true);
+  rv = CalculateChecksum(hash, fileSize, true);
   NS_ENSURE_SUCCESS(rv, rv);
 
   compareHash.GetMutableData(&data, hash.Length());
@@ -224,18 +237,14 @@ HashStore::Open()
   rv = NS_NewLocalFileInputStream(getter_AddRefs(origStream), storeFile,
                                   PR_RDONLY);
 
-  if (NS_FAILED(rv) && rv != NS_ERROR_FILE_NOT_FOUND) {
-    Reset();
-    return rv;
-  }
-
   if (rv == NS_ERROR_FILE_NOT_FOUND) {
-    Clear();
     UpdateHeader();
     return NS_OK;
+  } else {
+    SUCCESS_OR_RESET(rv);
   }
 
-  PRInt64 fileSize;
+  int64_t fileSize;
   rv = storeFile->GetFileSize(&fileSize);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -244,71 +253,24 @@ HashStore::Open()
   NS_ENSURE_SUCCESS(rv, rv);
 
   rv = CheckChecksum(storeFile);
-  if (NS_FAILED(rv)) {
-    Reset();
-    return rv;
-  }
+  SUCCESS_OR_RESET(rv);
 
   rv = ReadHeader();
-  if (NS_FAILED(rv)) {
-    Reset();
-    return rv;
-  }
+  SUCCESS_OR_RESET(rv);
 
-  rv = SanityCheck(storeFile);
-  if (NS_FAILED(rv)) {
-    NS_WARNING("Safebrowsing file failed sanity check. probably out of date.");
-    Reset();
-    return rv;
-  }
+  rv = SanityCheck();
+  SUCCESS_OR_RESET(rv);
 
   rv = ReadChunkNumbers();
-  if (NS_FAILED(rv)) {
-    Reset();
-    return rv;
-  }
+  SUCCESS_OR_RESET(rv);
 
   return NS_OK;
-}
-
-void
-HashStore::Clear()
-{
-  mAddChunks.Clear();
-  mSubChunks.Clear();
-  mAddExpirations.Clear();
-  mSubExpirations.Clear();
-  mAddPrefixes.Clear();
-  mSubPrefixes.Clear();
-  mAddCompletes.Clear();
-  mSubCompletes.Clear();
-}
-
-nsresult
-HashStore::ReadEntireStore()
-{
-  Clear();
-
-  nsresult rv = ReadHeader();
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = ReadChunkNumbers();
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = ReadHashes();
-  if (NS_FAILED(rv)) {
-    // we are the only one reading this so it's up to us to detect corruption
-    Reset();
-  }
-
-  return rv;
 }
 
 nsresult
 HashStore::ReadHeader()
 {
   if (!mInputStream) {
-    Clear();
     UpdateHeader();
     return NS_OK;
   }
@@ -327,7 +289,7 @@ HashStore::ReadHeader()
 }
 
 nsresult
-HashStore::SanityCheck(nsIFile *storeFile)
+HashStore::SanityCheck()
 {
   if (mHeader.magic != STORE_MAGIC || mHeader.version != CURRENT_VERSION) {
     NS_WARNING("Unexpected header data in the store.");
@@ -338,34 +300,15 @@ HashStore::SanityCheck(nsIFile *storeFile)
 }
 
 nsresult
-HashStore::CalculateChecksum(nsCAutoString& aChecksum, bool aChecksumPresent)
+HashStore::CalculateChecksum(nsCAutoString& aChecksum,
+                             int64_t aSize,
+                             bool aChecksumPresent)
 {
   aChecksum.Truncate();
 
-  nsCOMPtr<nsIFile> storeFile;
-  nsresult rv = mStoreDirectory->Clone(getter_AddRefs(storeFile));
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(".sbstore"));
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  nsCOMPtr<nsIInputStream> hashStream;
-
-  rv = NS_NewLocalFileInputStream(getter_AddRefs(hashStream), storeFile,
-                                  PR_RDONLY);
-
-  if (NS_FAILED(rv) && rv != NS_ERROR_FILE_NOT_FOUND) {
-    Reset();
-    return rv;
-  }
-
-  PRInt64 fileSize;
-  rv = storeFile->GetFileSize(&fileSize);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  if (fileSize < 0) {
-    return NS_ERROR_FAILURE;
-  }
+  // Reset mInputStream to start
+  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(mInputStream);
+  nsresult rv = seekable->Seek(nsISeekableStream::NS_SEEK_SET, 0);
 
   nsCOMPtr<nsICryptoHash> hash = do_CreateInstance(NS_CRYPTO_HASH_CONTRACTID, &rv);
   NS_ENSURE_SUCCESS(rv, rv);
@@ -378,10 +321,10 @@ HashStore::CalculateChecksum(nsCAutoString& aChecksum, bool aChecksumPresent)
 
   if (!aChecksumPresent) {
     // Hash entire file
-    rv = hash->UpdateFromStream(hashStream, PR_UINT32_MAX);
+    rv = hash->UpdateFromStream(mInputStream, UINT32_MAX);
   } else {
     // Hash everything but last checksum bytes
-    rv = hash->UpdateFromStream(hashStream, fileSize-CHECKSUM_SIZE);
+    rv = hash->UpdateFromStream(mInputStream, aSize-CHECKSUM_SIZE);
   }
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -409,8 +352,6 @@ nsresult
 HashStore::ReadChunkNumbers()
 {
   if (!mInputStream) {
-    LOG(("Clearing."));
-    Clear();
     return NS_OK;
   }
 
@@ -460,10 +401,18 @@ HashStore::ReadHashes()
 nsresult
 HashStore::BeginUpdate()
 {
-  mInUpdate = true;
+  // Read the rest of the store in memory.
+  nsresult rv = ReadHashes();
+  SUCCESS_OR_RESET(rv);
 
-  nsresult rv = ReadEntireStore();
-  NS_ENSURE_SUCCESS(rv, rv);
+  // Close input stream, won't be needed any more and
+  // we will rewrite ourselves.
+  if (mInputStream) {
+    rv = mInputStream->Close();
+    NS_ENSURE_SUCCESS(rv, rv);
+  }
+
+  mInUpdate = true;
 
   return NS_OK;
 }
@@ -563,6 +512,17 @@ HashStore::Rebuild()
   return NS_OK;
 }
 
+void
+HashStore::ClearCompletes()
+{
+  NS_ASSERTION(mInUpdate, "Must be in update to clear completes.");
+
+  mAddCompletes.Clear();
+  mSubCompletes.Clear();
+
+  UpdateHeader();
+}
+
 template<class T>
 static void
 ExpireEntries(nsTArray<T>* aEntries, ChunkSet& aExpirations)
@@ -617,8 +577,8 @@ nsresult DeflateWriteTArray(nsIOutputStream* aStream, nsTArray<T>& aIn)
   outBuff.TruncateLength(outsize);
 
   // Length of compressed data stream
-  PRUint32 dataLen = outBuff.Length();
-  PRUint32 written;
+  uint32_t dataLen = outBuff.Length();
+  uint32_t written;
   nsresult rv = aStream->Write(reinterpret_cast<char*>(&dataLen), sizeof(dataLen), &written);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -633,11 +593,11 @@ nsresult DeflateWriteTArray(nsIOutputStream* aStream, nsTArray<T>& aIn)
 
 template<class T>
 nsresult InflateReadTArray(nsIInputStream* aStream, nsTArray<T>* aOut,
-                           PRUint32 aExpectedSize)
+                           uint32_t aExpectedSize)
 {
 
-  PRUint32 inLen;
-  PRUint32 read;
+  uint32_t inLen;
+  uint32_t read;
   nsresult rv = aStream->Read(reinterpret_cast<char*>(&inLen), sizeof(inLen), &read);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -668,20 +628,20 @@ nsresult InflateReadTArray(nsIInputStream* aStream, nsTArray<T>* aOut,
 }
 
 static nsresult
-ByteSliceWrite(nsIOutputStream* aOut, nsTArray<PRUint32>& aData)
+ByteSliceWrite(nsIOutputStream* aOut, nsTArray<uint32_t>& aData)
 {
-  nsTArray<PRUint8> slice1;
-  nsTArray<PRUint8> slice2;
-  nsTArray<PRUint8> slice3;
-  nsTArray<PRUint8> slice4;
-  PRUint32 count = aData.Length();
+  nsTArray<uint8_t> slice1;
+  nsTArray<uint8_t> slice2;
+  nsTArray<uint8_t> slice3;
+  nsTArray<uint8_t> slice4;
+  uint32_t count = aData.Length();
 
   slice1.SetCapacity(count);
   slice2.SetCapacity(count);
   slice3.SetCapacity(count);
   slice4.SetCapacity(count);
 
-  for (PRUint32 i = 0; i < count; i++) {
+  for (uint32_t i = 0; i < count; i++) {
     slice1.AppendElement( aData[i] >> 24);
     slice2.AppendElement((aData[i] >> 16) & 0xFF);
     slice3.AppendElement((aData[i] >>  8) & 0xFF);
@@ -703,12 +663,12 @@ ByteSliceWrite(nsIOutputStream* aOut, nsTArray<PRUint32>& aData)
 }
 
 static nsresult
-ByteSliceRead(nsIInputStream* aInStream, nsTArray<PRUint32>* aData, PRUint32 count)
+ByteSliceRead(nsIInputStream* aInStream, nsTArray<uint32_t>* aData, uint32_t count)
 {
-  nsTArray<PRUint8> slice1;
-  nsTArray<PRUint8> slice2;
-  nsTArray<PRUint8> slice3;
-  nsTArray<PRUint8> slice4;
+  nsTArray<uint8_t> slice1;
+  nsTArray<uint8_t> slice2;
+  nsTArray<uint8_t> slice3;
+  nsTArray<uint8_t> slice4;
 
   nsresult rv = InflateReadTArray(aInStream, &slice1, count);
   NS_ENSURE_SUCCESS(rv, rv);
@@ -735,14 +695,14 @@ ByteSliceRead(nsIInputStream* aInStream, nsTArray<PRUint32>* aData, PRUint32 cou
 nsresult
 HashStore::ReadAddPrefixes()
 {
-  nsTArray<PRUint32> chunks;
-  PRUint32 count = mHeader.numAddPrefixes;
+  nsTArray<uint32_t> chunks;
+  uint32_t count = mHeader.numAddPrefixes;
 
   nsresult rv = ByteSliceRead(mInputStream, &chunks, count);
   NS_ENSURE_SUCCESS(rv, rv);
 
   mAddPrefixes.SetCapacity(count);
-  for (PRUint32 i = 0; i < count; i++) {
+  for (uint32_t i = 0; i < count; i++) {
     AddPrefix *add = mAddPrefixes.AppendElement();
     add->prefix.FromUint32(0);
     add->addChunk = chunks[i];
@@ -754,10 +714,10 @@ HashStore::ReadAddPrefixes()
 nsresult
 HashStore::ReadSubPrefixes()
 {
-  nsTArray<PRUint32> addchunks;
-  nsTArray<PRUint32> subchunks;
-  nsTArray<PRUint32> prefixes;
-  PRUint32 count = mHeader.numSubPrefixes;
+  nsTArray<uint32_t> addchunks;
+  nsTArray<uint32_t> subchunks;
+  nsTArray<uint32_t> prefixes;
+  uint32_t count = mHeader.numSubPrefixes;
 
   nsresult rv = ByteSliceRead(mInputStream, &addchunks, count);
   NS_ENSURE_SUCCESS(rv, rv);
@@ -783,8 +743,8 @@ HashStore::ReadSubPrefixes()
 nsresult
 HashStore::WriteAddPrefixes(nsIOutputStream* aOut)
 {
-  nsTArray<PRUint32> chunks;
-  PRUint32 count = mAddPrefixes.Length();
+  nsTArray<uint32_t> chunks;
+  uint32_t count = mAddPrefixes.Length();
   chunks.SetCapacity(count);
 
   for (uint32 i = 0; i < count; i++) {
@@ -800,10 +760,10 @@ HashStore::WriteAddPrefixes(nsIOutputStream* aOut)
 nsresult
 HashStore::WriteSubPrefixes(nsIOutputStream* aOut)
 {
-  nsTArray<PRUint32> addchunks;
-  nsTArray<PRUint32> subchunks;
-  nsTArray<PRUint32> prefixes;
-  PRUint32 count = mSubPrefixes.Length();
+  nsTArray<uint32_t> addchunks;
+  nsTArray<uint32_t> subchunks;
+  nsTArray<uint32_t> prefixes;
+  uint32_t count = mSubPrefixes.Length();
   addchunks.SetCapacity(count);
   subchunks.SetCapacity(count);
   prefixes.SetCapacity(count);
@@ -829,25 +789,20 @@ HashStore::WriteSubPrefixes(nsIOutputStream* aOut)
 nsresult
 HashStore::WriteFile()
 {
+  NS_ASSERTION(mInUpdate, "Must be in update to write database.");
+
   nsCOMPtr<nsIFile> storeFile;
   nsresult rv = mStoreDirectory->Clone(getter_AddRefs(storeFile));
   NS_ENSURE_SUCCESS(rv, rv);
   rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(".sbstore"));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  // Need to close the inputstream here *before* rewriting its file.
-  // Windows will fail with an access violation if we don't.
-  if (mInputStream) {
-    rv = mInputStream->Close();
-    NS_ENSURE_SUCCESS(rv, rv);
-  }
-
   nsCOMPtr<nsIOutputStream> out;
   rv = NS_NewCheckSummedOutputStream(getter_AddRefs(out), storeFile,
                                      PR_WRONLY | PR_TRUNCATE | PR_CREATE_FILE);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  PRUint32 written;
+  uint32_t written;
   rv = out->Write(reinterpret_cast<char*>(&mHeader), sizeof(mHeader), &written);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -876,32 +831,6 @@ HashStore::WriteFile()
 
   rv = safeOut->Finish();
   NS_ENSURE_SUCCESS(rv, rv);
-
-  PRInt64 fileSize;
-  rv = storeFile->GetFileSize(&fileSize);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  // Reopen the file now that we've rewritten it.
-  nsCOMPtr<nsIInputStream> origStream;
-  rv = NS_NewLocalFileInputStream(getter_AddRefs(origStream), storeFile,
-                                  PR_RDONLY);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = NS_NewBufferedInputStream(getter_AddRefs(mInputStream), origStream,
-                                 fileSize);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  return NS_OK;
-}
-
-nsresult
-HashStore::FinishUpdate()
-{
-  // Drop add/sub data, it's only used during updates.
-  mAddPrefixes.Clear();
-  mSubPrefixes.Clear();
-  mAddCompletes.Clear();
-  mSubCompletes.Clear();
 
   return NS_OK;
 }
@@ -1086,7 +1015,7 @@ HashStore::ProcessSubs()
 }
 
 nsresult
-HashStore::AugmentAdds(const nsTArray<PRUint32>& aPrefixes)
+HashStore::AugmentAdds(const nsTArray<uint32_t>& aPrefixes)
 {
   uint32 cnt = aPrefixes.Length();
   if (cnt != mAddPrefixes.Length()) {

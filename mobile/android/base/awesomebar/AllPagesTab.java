@@ -125,6 +125,10 @@ public class AllPagesTab extends AwesomeBarTab implements GeckoEventListener {
         AwesomeBarCursorAdapter adapter = getCursorAdapter();
         adapter.filter(searchTerm);
 
+        filterSuggestions(searchTerm);
+    }
+
+    private void filterSuggestions(String searchTerm) {
         // cancel previous query
         if (mSuggestTask != null) {
             mSuggestTask.cancel(true);
@@ -184,11 +188,6 @@ public class AllPagesTab extends AwesomeBarTab implements GeckoEventListener {
                 return;
 
             String url = mCursor.getString(mCursor.getColumnIndexOrThrow(URLColumns.URL));
-
-            int display = mCursor.getInt(mCursor.getColumnIndexOrThrow(Combined.DISPLAY));
-            if (display == Combined.DISPLAY_READER) {
-                url = getReaderForUrl(url);
-            }
             listener.onUrlOpen(url);
         }
 
@@ -481,7 +480,8 @@ public class AllPagesTab extends AwesomeBarTab implements GeckoEventListener {
             Log.e(LOGTAG, "Error getting search engine JSON", e);
         }
 
-        filter(mSearchTerm);
+        mCursorAdapter.notifyDataSetChanged();
+        filterSuggestions(mSearchTerm);
     }
 
     private Drawable getDrawableFromDataURI(String dataURI) {

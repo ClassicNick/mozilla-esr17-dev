@@ -19,10 +19,18 @@ XPCOMUtils.defineLazyModuleGetter(this, "SocialService",
 let Social = {
   lastEventReceived: 0,
   provider: null,
+  _disabledForSafeMode: false,
   init: function Social_init(callback) {
+    this._disabledForSafeMode = Services.appinfo.inSafeMode && this.enabled;
+
     if (this.provider) {
       schedule(callback);
       return;
+    }
+
+    if (!this._addedPrivateBrowsingObserver) {
+      Services.obs.addObserver(this, "private-browsing", false);
+      this._addedPrivateBrowsingObserver = true;
     }
 
     // Eventually this might want to retrieve a specific provider, but for now
@@ -34,11 +42,31 @@ let Social = {
     }.bind(this));
   },
 
+  observe: function(aSubject, aTopic, aData) {
+    if (aTopic == "private-browsing") {
+      if (aData == "enter") {
+        this._enabledBeforePrivateBrowsing = this.enabled;
+        this.enabled = false;
+      } else if (aData == "exit") {
+        // if the user has explicitly re-enabled social in PB mode, then upon
+        // leaving we want to tear the world down then reenable to prevent
+        // information leaks during this transition.
+        // The next 2 lines rely on the fact that setting this.enabled to
+        // its current value doesn't actually do anything...
+        this.enabled = false;
+        this.enabled = this._enabledBeforePrivateBrowsing;
+      }
+    }
+  },
+
   get uiVisible() {
-    return this.provider && this.provider.enabled && this.provider.port;
+    return this.provider && this.provider.enabled;
   },
 
   set enabled(val) {
+    if (!val) {
+      delete this.errorState;
+    }
     SocialService.enabled = val;
   },
   get enabled() {
@@ -54,7 +82,8 @@ let Social = {
   },
 
   toggle: function Social_toggle() {
-    this.enabled = !this.enabled;
+    this.enabled = this._disabledForSafeMode ? false : !this.enabled;
+    this._disabledForSafeMode = false;
   },
 
   toggleSidebar: function SocialSidebar_toggle() {
@@ -62,11 +91,9 @@ let Social = {
     Services.prefs.setBoolPref("social.sidebar.open", !prefValue);
   },
 
-  sendWorkerMessage: function Social_sendWorkerMessage(message) {
-    // Responses aren't handled yet because there is no actions to perform
-    // based on the response from the provider at this point.
-    if (this.provider && this.provider.port)
-      this.provider.port.postMessage(message);
+  toggleNotifications: function SocialNotifications_toggle() {
+    let prefValue = Services.prefs.getBoolPref("social.toast-notifications.enabled");
+    Services.prefs.setBoolPref("social.toast-notifications.enabled", !prefValue);
   },
 
   // Sharing functionality
@@ -85,21 +112,43 @@ let Social = {
   },
 
   sharePage: function Social_sharePage(aURI) {
+    // this should not be called if this.provider or the port is null
+    if (!this.provider) {
+      Cu.reportError("Can't share a page when no provider is current");
+      return;
+    }
+    let port = this.provider.getWorkerPort();
+    if (!port) {
+      Cu.reportError("Can't share page as no provider port is available");
+      return;
+    }
     let url = this._getShareablePageUrl(aURI);
     this._sharedUrls[url] = true;
-    this.sendWorkerMessage({
+    port.postMessage({
       topic: "social.user-recommend",
       data: { url: url }
     });
+    port.close();
   },
 
   unsharePage: function Social_unsharePage(aURI) {
+    // this should not be called if this.provider or the port is null
+    if (!this.provider) {
+      Cu.reportError("Can't unshare a page when no provider is current");
+      return;
+    }
+    let port = this.provider.getWorkerPort();
+    if (!port) {
+      Cu.reportError("Can't unshare page as no provider port is available");
+      return;
+    }
     let url = this._getShareablePageUrl(aURI);
     delete this._sharedUrls[url];
-    this.sendWorkerMessage({
+    port.postMessage({
       topic: "social.user-unrecommend",
       data: { url: url }
     });
+    port.close();
   },
 
   _sharedUrls: {}

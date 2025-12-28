@@ -41,6 +41,7 @@
 #include "nsIPrincipal.h"
 #include "Classifier.h"
 #include "ProtocolParser.h"
+#include "nsContentUtils.h"
 
 using namespace mozilla;
 using namespace mozilla::safebrowsing;
@@ -63,14 +64,14 @@ PRLogModuleInfo *gUrlClassifierDbServiceLog = nullptr;
 #define CHECK_PHISHING_DEFAULT  false
 
 #define RANDOMIZE_CLIENT_PREF      "urlclassifier.randomizeclient"
-#define RANDOMIZE_CLIENT_DEFAULT   true
+#define RANDOMIZE_CLIENT_DEFAULT   false
 
 #define GETHASH_NOISE_PREF      "urlclassifier.gethashnoise"
 #define GETHASH_NOISE_DEFAULT   4
 
 #define GETHASH_TABLES_PREF     "urlclassifier.gethashtables"
 
-#define CONFIRM_AGE_PREF        "urlclassifier.confirm-age"
+#define CONFIRM_AGE_PREF        "urlclassifier.max-complete-age"
 #define CONFIRM_AGE_DEFAULT_SEC (45 * 60)
 
 class nsUrlClassifierDBServiceWorker;
@@ -84,7 +85,7 @@ nsIThread* nsUrlClassifierDBService::gDbBackgroundThread = nullptr;
 // thread.
 static bool gShuttingDownThread = false;
 
-static PRInt32 gFreshnessGuarantee = CONFIRM_AGE_DEFAULT_SEC;
+static int32_t gFreshnessGuarantee = CONFIRM_AGE_DEFAULT_SEC;
 
 static void
 SplitTables(const nsACString& str, nsTArray<nsCString>& tables)
@@ -116,7 +117,7 @@ public:
   NS_DECL_NSIURLCLASSIFIERDBSERVICE
   NS_DECL_NSIURLCLASSIFIERDBSERVICEWORKER
 
-  nsresult Init(PRInt32 gethashNoise, nsCOMPtr<nsIFile> aCacheDir,
+  nsresult Init(int32_t gethashNoise, nsCOMPtr<nsIFile> aCacheDir,
                 bool aPerClientRandomize);
 
   // Queue a lookup for the worker to perform, called in the main thread.
@@ -150,7 +151,7 @@ private:
 
   nsresult AddNoise(const Prefix aPrefix,
                     const nsCString tableName,
-                    PRInt32 aCount,
+                    int32_t aCount,
                     LookupResultArray& results);
 
   nsCOMPtr<nsICryptoHash> mCryptoHash;
@@ -165,7 +166,7 @@ private:
   // storing a series of updates.
   nsTArray<TableUpdate*> mTableUpdates;
 
-  PRInt32 mUpdateWait;
+  int32_t mUpdateWait;
 
   // Entries that cannot be completed. We expect them to die at
   // the next update
@@ -181,10 +182,10 @@ private:
   nsCString mUpdateClientKey;
 
   // The client-specific hash key to rehash
-  PRUint32 mHashKey;
+  uint32_t mHashKey;
 
   // The number of noise entries to add to the set of lookup results.
-  PRInt32 mGethashNoise;
+  int32_t mGethashNoise;
 
   // Randomize clients with a key or not.
   bool mPerClientRandomize;
@@ -224,7 +225,7 @@ nsUrlClassifierDBServiceWorker::~nsUrlClassifierDBServiceWorker()
 }
 
 nsresult
-nsUrlClassifierDBServiceWorker::Init(PRInt32 gethashNoise,
+nsUrlClassifierDBServiceWorker::Init(int32_t gethashNoise,
                                      nsCOMPtr<nsIFile> aCacheDir,
                                      bool aPerClientRandomize)
 {
@@ -276,6 +277,7 @@ nsUrlClassifierDBServiceWorker::DoLookup(const nsACString& spec,
   nsresult rv = OpenDb();
   if (NS_FAILED(rv)) {
     c->LookupComplete(nullptr);
+    NS_ERROR("Unable to open SafeBrowsing database.");
     return NS_ERROR_FAILURE;
   }
 
@@ -310,13 +312,13 @@ nsUrlClassifierDBServiceWorker::DoLookup(const nsACString& spec,
 
   nsAutoPtr<LookupResultArray> completes(new LookupResultArray());
 
-  for (PRUint32 i = 0; i < results->Length(); i++) {
+  for (uint32_t i = 0; i < results->Length(); i++) {
     if (!mMissCache.Contains(results->ElementAt(i).hash.prefix)) {
       completes->AppendElement(results->ElementAt(i));
     }
   }
 
-  for (PRUint32 i = 0; i < completes->Length(); i++) {
+  for (uint32_t i = 0; i < completes->Length(); i++) {
     if (!completes->ElementAt(i).Confirmed()) {
       // We're going to be doing a gethash request, add some extra entries.
       // Note that we cannot pass the first two by reference, because we
@@ -347,7 +349,7 @@ nsUrlClassifierDBServiceWorker::HandlePendingLookups()
     }
     double lookupTime = (TimeStamp::Now() - lookup.mStartTime).ToMilliseconds();
     Telemetry::Accumulate(Telemetry::URLCLASSIFIER_LOOKUP_TIME,
-                          static_cast<PRUint32>(lookupTime));
+                          static_cast<uint32_t>(lookupTime));
   }
 
   return NS_OK;
@@ -356,7 +358,7 @@ nsUrlClassifierDBServiceWorker::HandlePendingLookups()
 nsresult
 nsUrlClassifierDBServiceWorker::AddNoise(const Prefix aPrefix,
                                          const nsCString tableName,
-                                         PRInt32 aCount,
+                                         int32_t aCount,
                                          LookupResultArray& results)
 {
   if (aCount < 1) {
@@ -368,7 +370,7 @@ nsUrlClassifierDBServiceWorker::AddNoise(const Prefix aPrefix,
                                               aCount, &noiseEntries);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  for (PRUint32 i = 0; i < noiseEntries.Length(); i++) {
+  for (uint32_t i = 0; i < noiseEntries.Length(); i++) {
     LookupResult *result = results.AppendElement();
     if (!result)
       return NS_ERROR_OUT_OF_MEMORY;
@@ -398,7 +400,7 @@ nsUrlClassifierDBServiceWorker::GetTables(nsIUrlClassifierCallback* c)
 
   nsresult rv = OpenDb();
   if (NS_FAILED(rv)) {
-    NS_ERROR("Unable to open database");
+    NS_ERROR("Unable to open SafeBrowsing database");
     return NS_ERROR_FAILURE;
   }
 
@@ -450,7 +452,7 @@ nsUrlClassifierDBServiceWorker::BeginUpdate(nsIUrlClassifierUpdateObserver *obse
 
   nsresult rv = OpenDb();
   if (NS_FAILED(rv)) {
-    NS_ERROR("Unable to open database");
+    NS_ERROR("Unable to open SafeBrowsing database");
     return NS_ERROR_FAILURE;
   }
 
@@ -641,9 +643,10 @@ NS_IMETHODIMP
 nsUrlClassifierDBServiceWorker::ResetDatabase()
 {
   nsresult rv = OpenDb();
-  NS_ENSURE_SUCCESS(rv, rv);
 
-  mClassifier->Reset();
+  if (NS_SUCCEEDED(rv)) {
+    mClassifier->Reset();
+  }
 
   rv = CloseDb();
   NS_ENSURE_SUCCESS(rv, rv);
@@ -716,9 +719,9 @@ nsUrlClassifierDBServiceWorker::CacheCompletions(CacheResultArray *results)
   nsresult rv = mClassifier->ActiveTables(tables);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  for (PRUint32 i = 0; i < resultsPtr->Length(); i++) {
+  for (uint32_t i = 0; i < resultsPtr->Length(); i++) {
     bool activeTable = false;
-    for (PRUint32 table = 0; table < tables.Length(); table++) {
+    for (uint32_t table = 0; table < tables.Length(); table++) {
       if (tables[table].Equals(resultsPtr->ElementAt(i).table)) {
         activeTable = true;
       }
@@ -751,7 +754,7 @@ nsUrlClassifierDBServiceWorker::CacheMisses(PrefixArray *results)
   // Ownership is transferred in to us
   nsAutoPtr<PrefixArray> resultsPtr(results);
 
-  for (PRUint32 i = 0; i < resultsPtr->Length(); i++) {
+  for (uint32_t i = 0; i < resultsPtr->Length(); i++) {
     mMissCache.AppendElement(resultsPtr->ElementAt(i));
    }
   return NS_OK;
@@ -767,6 +770,10 @@ nsUrlClassifierDBServiceWorker::OpenDb()
 
   LOG(("Opening db"));
 
+  nsresult rv;
+  mCryptoHash = do_CreateInstance(NS_CRYPTO_HASH_CONTRACTID, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
   nsAutoPtr<Classifier> classifier(new Classifier());
   if (!classifier) {
     return NS_ERROR_OUT_OF_MEMORY;
@@ -775,16 +782,11 @@ nsUrlClassifierDBServiceWorker::OpenDb()
   classifier->SetFreshTime(gFreshnessGuarantee);
   classifier->SetPerClientRandomize(mPerClientRandomize);
 
-  nsresult rv = classifier->Open(*mCacheDir);
-  if (NS_FAILED(rv)) {
-    NS_WARNING("Failed to open URL classifier.");
-  }
+  rv = classifier->Open(*mCacheDir);
+  NS_ENSURE_SUCCESS(rv, rv);
 
   mHashKey = classifier->GetHashKey();
   mClassifier = classifier;
-
-  mCryptoHash = do_CreateInstance(NS_CRYPTO_HASH_CONTRACTID, &rv);
-  NS_ENSURE_SUCCESS(rv, rv);
 
   return NS_OK;
 }
@@ -823,7 +825,7 @@ private:
   // Completed results to send back to the worker for caching.
   nsAutoPtr<CacheResultArray> mCacheResults;
 
-  PRUint32 mPendingCompletions;
+  uint32_t mPendingCompletions;
   nsCOMPtr<nsIUrlClassifierCallback> mCallback;
 };
 
@@ -855,7 +857,7 @@ nsUrlClassifierLookupCallback::LookupComplete(nsTArray<LookupResult>* results)
   mResults = results;
 
   // Check the results entries that need to be completed.
-  for (PRUint32 i = 0; i < results->Length(); i++) {
+  for (uint32_t i = 0; i < results->Length(); i++) {
     LookupResult& result = results->ElementAt(i);
 
     // We will complete partial matches and matches that are stale.
@@ -911,7 +913,7 @@ nsUrlClassifierLookupCallback::CompletionFinished(nsresult status)
 NS_IMETHODIMP
 nsUrlClassifierLookupCallback::Completion(const nsACString& completeHash,
                                           const nsACString& tableName,
-                                          PRUint32 chunkId,
+                                          uint32_t chunkId,
                                           bool verified)
 {
   LOG(("nsUrlClassifierLookupCallback::Completion [%p, %s, %d, %d]",
@@ -937,7 +939,7 @@ nsUrlClassifierLookupCallback::Completion(const nsACString& completeHash,
   }
 
   // Check if this matched any of our results.
-  for (PRUint32 i = 0; i < mResults->Length(); i++) {
+  for (uint32_t i = 0; i < mResults->Length(); i++) {
     LookupResult& result = mResults->ElementAt(i);
 
     // Now, see if it verifies a lookup
@@ -959,7 +961,7 @@ nsUrlClassifierLookupCallback::HandleResults()
 
   nsTArray<nsCString> tables;
   // Build a stringified list of result tables.
-  for (PRUint32 i = 0; i < mResults->Length(); i++) {
+  for (uint32_t i = 0; i < mResults->Length(); i++) {
     LookupResult& result = mResults->ElementAt(i);
 
     // Leave out results that weren't confirmed, as their existence on
@@ -985,7 +987,7 @@ nsUrlClassifierLookupCallback::HandleResults()
   if (cacheMisses) {
     for (uint32 i = 0; i < mResults->Length(); i++) {
       LookupResult &result = mResults->ElementAt(i);
-      if (!result.Confirmed()) {
+      if (!result.Confirmed() && !result.mNoise) {
         cacheMisses->AppendElement(result.PrefixHash());
       }
     }
@@ -1000,7 +1002,7 @@ nsUrlClassifierLookupCallback::HandleResults()
   }
 
   nsCAutoString tableStr;
-  for (PRUint32 i = 0; i < tables.Length(); i++) {
+  for (uint32_t i = 0; i < tables.Length(); i++) {
     if (i != 0)
       tableStr.Append(',');
     tableStr.Append(tables[i]);
@@ -1128,7 +1130,7 @@ nsUrlClassifierDBService::Init()
   // Should we check document loads for malware URIs?
   nsCOMPtr<nsIPrefBranch> prefs = do_GetService(NS_PREFSERVICE_CONTRACTID);
 
-  PRInt32 gethashNoise = 0;
+  int32_t gethashNoise = 0;
   if (prefs) {
     bool tmpbool;
     rv = prefs->GetBoolPref(CHECK_MALWARE_PREF, &tmpbool);
@@ -1152,7 +1154,7 @@ nsUrlClassifierDBService::Init()
 
     prefs->AddObserver(GETHASH_TABLES_PREF, this, false);
 
-    PRInt32 tmpint;
+    int32_t tmpint;
     rv = prefs->GetIntPref(CONFIRM_AGE_PREF, &tmpint);
     PR_ATOMIC_SET(&gFreshnessGuarantee, NS_SUCCEEDED(rv) ? tmpint : CONFIRM_AGE_DEFAULT_SEC);
 
@@ -1260,9 +1262,15 @@ nsUrlClassifierDBService::LookupURI(nsIPrincipal* aPrincipal,
   NS_ENSURE_TRUE(gDbBackgroundThread, NS_ERROR_NOT_INITIALIZED);
   NS_ENSURE_ARG(aPrincipal);
 
+  if (nsContentUtils::IsSystemPrincipal(aPrincipal)) {
+    *didLookup = false;
+    return NS_OK;
+  }
+
   nsCOMPtr<nsIURI> uri;
   nsresult rv = aPrincipal->GetURI(getter_AddRefs(uri));
   NS_ENSURE_SUCCESS(rv, rv);
+  NS_ENSURE_TRUE(uri, NS_ERROR_FAILURE);
 
   uri = NS_GetInnermostURI(uri);
   NS_ENSURE_TRUE(uri, NS_ERROR_FAILURE);
@@ -1285,7 +1293,7 @@ nsUrlClassifierDBService::LookupURI(nsIPrincipal* aPrincipal,
         do_GetService(NS_PERMISSIONMANAGER_CONTRACTID);
 
       if (permissionManager) {
-        PRUint32 perm;
+        uint32_t perm;
         rv = permissionManager->TestPermissionFromPrincipal(aPrincipal,
                                                            "safe-browsing", &perm);
         NS_ENSURE_SUCCESS(rv, rv);
@@ -1472,7 +1480,7 @@ nsUrlClassifierDBService::Observe(nsISupports *aSubject, const char *aTopic,
         SplitTables(val, mGethashWhitelist);
       }
     } else if (NS_LITERAL_STRING(CONFIRM_AGE_PREF).Equals(aData)) {
-      PRInt32 tmpint;
+      int32_t tmpint;
       rv = prefs->GetIntPref(CONFIRM_AGE_PREF, &tmpint);
       PR_ATOMIC_SET(&gFreshnessGuarantee, NS_SUCCEEDED(rv) ? tmpint : CONFIRM_AGE_DEFAULT_SEC);
     }

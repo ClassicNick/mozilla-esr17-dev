@@ -59,7 +59,7 @@ public:
 
     inline uint32_t Count() {return mTable.count();}
 
-    inline void Dump(PRInt16 depth) {
+    inline void Dump(int16_t depth) {
         for (Map::Range r = mTable.all(); !r.empty(); r.popFront())
             r.front().value->DebugDump(depth);
     }
@@ -108,6 +108,7 @@ public:
     {
         NS_PRECONDITION(wrapper,"bad param");
         nsISupports* obj = wrapper->GetIdentityObject();
+        MOZ_ASSERT(!Find(obj), "wrapper already in new scope!");
         Entry* entry = (Entry*)
             JS_DHashTableOperate(mTable, obj, JS_DHASH_ADD);
         if (!entry)
@@ -546,7 +547,7 @@ public:
 
     static XPCNativeScriptableSharedMap* newMap(int size);
 
-    JSBool GetNewOrUsed(uint32_t flags, char* name, PRUint32 interfacesBitmap,
+    JSBool GetNewOrUsed(uint32_t flags, char* name, uint32_t interfacesBitmap,
                         XPCNativeScriptableInfo* si);
 
     inline uint32_t Count() {return mTable->entryCount;}

@@ -5,7 +5,7 @@
 
 package org.mozilla.gecko;
 
-import org.mozilla.gecko.gfx.GeckoLayerClient;
+import org.mozilla.gecko.gfx.LayerView;
 import org.mozilla.gecko.util.GeckoEventResponder;
 
 import org.json.JSONArray;
@@ -161,7 +161,8 @@ public class PromptService implements OnClickListener, OnCancelListener, OnItemC
 
     // GeckoEventListener implementation
     public void handleMessage(String event, final JSONObject message) {
-        GeckoAppShell.getHandler().post(new Runnable() {
+        // The dialog must be created on the UI thread.
+        GeckoAppShell.getMainHandler().post(new Runnable() {
             public void run() {
                 processMessage(message);
             }
@@ -182,15 +183,11 @@ public class PromptService implements OnClickListener, OnCancelListener, OnItemC
     }
 
     public void show(String aTitle, String aText, PromptButton[] aButtons, PromptListItem[] aMenuList, boolean aMultipleSelection) {
-        final GeckoLayerClient layerClient = GeckoApp.mAppContext.getLayerClient();
-        layerClient.post(new Runnable() {
-            public void run() {
-                // treat actions that show a dialog as if preventDefault by content to prevent panning
-                layerClient.getPanZoomController().abortPanning();
-            }
-        });
+        final LayerView layerView = GeckoApp.mAppContext.getLayerView();
+        // treat actions that show a dialog as if preventDefault by content to prevent panning
+        layerView.abortPanning();
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(GeckoApp.mAppContext);
+        final AlertDialog.Builder builder = new AlertDialog.Builder(GeckoApp.mAppContext);
         if (!aTitle.equals("")) {
             builder.setTitle(aTitle);
         }
@@ -257,7 +254,7 @@ public class PromptService implements OnClickListener, OnCancelListener, OnItemC
         }
 
         mDialog = builder.create();
-        mDialog.setOnCancelListener(this);
+        mDialog.setOnCancelListener(PromptService.this);
         mDialog.show();
     }
 

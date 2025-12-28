@@ -23,6 +23,8 @@ const PREF_ENABLED = "toolkit.telemetry.enabled";
 const TELEMETRY_INTERVAL = 60000;
 // Delay before intializing telemetry (ms)
 const TELEMETRY_DELAY = 60000;
+// Delete ping files that have been lying around for longer than this.
+const MAX_PING_FILE_AGE = 7 * 24 * 60 * 60 * 1000; // 1 week
 // Constants from prio.h for nsIFileOutputStream.init
 const PR_WRONLY = 0x2;
 const PR_CREATE_FILE = 0x8;
@@ -369,20 +371,20 @@ TelemetryPing.prototype = {
     let fields = ["cpucount", "memsize", "arch", "version", "device", "manufacturer", "hardware",
                   "hasMMX", "hasSSE", "hasSSE2", "hasSSE3",
                   "hasSSSE3", "hasSSE4A", "hasSSE4_1", "hasSSE4_2",
-                  "hasEDSP", "hasARMv6", "hasNEON"];
+                  "hasEDSP", "hasARMv6", "hasARMv7", "hasNEON"];
     for each (let field in fields) {
       let value;
       try {
         value = sysInfo.getProperty(field);
       } catch (e) {
-        continue
+        continue;
       }
       if (field == "memsize") {
         // Send RAM size in megabytes. Rounding because sysinfo doesn't
         // always provide RAM in multiples of 1024.
-        value = Math.round(value / 1024 / 1024)
+        value = Math.round(value / 1024 / 1024);
       }
-      ret[field] = value
+      ret[field] = value;
     }
 
     // gfxInfo fields are not always available, get what we can.
@@ -513,8 +515,7 @@ TelemetryPing.prototype = {
         Telemetry.histogramFrom("STARTUP_" + name, name);
       }
     }
-    // Bug 777220: Temporarily turn off slowSQL reporting
-    this._slowSQLStartup = {mainThread:{}, otherThreads:{}};
+    this._slowSQLStartup = Telemetry.slowSQL;
   },
 
   getCurrentSessionPayloadAndSlug: function getCurrentSessionPayloadAndSlug(reason) {
@@ -524,8 +525,7 @@ TelemetryPing.prototype = {
       ver: PAYLOAD_VERSION,
       simpleMeasurements: getSimpleMeasurements(),
       histograms: this.getHistograms(Telemetry.histogramSnapshots),
-      // Bug 777220: Temporarily turn off slowSQL reporting
-      slowSQL: {mainThread:{}, otherThreads:{}},
+      slowSQL: Telemetry.slowSQL,
       chromeHangs: Telemetry.chromeHangs,
       addonHistograms: this.getAddonHistograms()
     };
@@ -547,7 +547,7 @@ TelemetryPing.prototype = {
     function payloadIter() {
       yield this.getCurrentSessionPayloadAndSlug(reason);
 
-      if (this._pendingPings.length > 0) {
+      while (this._pendingPings.length > 0) {
         let data = this._pendingPings.pop();
         // Send persisted pings to the test URL too.
         if (reason == "test-ping") {
@@ -776,6 +776,13 @@ TelemetryPing.prototype = {
   },
 
   loadHistograms: function loadHistograms(file, sync) {
+    let now = new Date();
+    if (now - file.lastModifiedTime > MAX_PING_FILE_AGE) {
+      // We haven't had much luck in sending this file; delete it.
+      file.remove(true);
+      return;
+    }
+
     this._pingsLoaded++;
     if (sync) {
       let stream = Cc["@mozilla.org/network/file-input-stream;1"]
@@ -832,7 +839,7 @@ TelemetryPing.prototype = {
       initFlags |= PR_EXCL;
     }
     try {
-      ostream.init(file, initFlags, RW_OWNER, ostream.DEFER_OPEN);
+      ostream.init(file, initFlags, RW_OWNER, 0);
     } catch (e) {
       // Probably due to PR_EXCL.
       return;
@@ -841,8 +848,13 @@ TelemetryPing.prototype = {
     if (sync) {
       let utf8String = converter.ConvertFromUnicode(pingString);
       utf8String += converter.Finish();
-      let amount = ostream.write(utf8String, utf8String.length);
-      this.finishTelemetrySave(amount == utf8String.length, ostream);
+      let success = false;
+      try {
+        let amount = ostream.write(utf8String, utf8String.length);
+        success = amount == utf8String.length;
+      } catch (e) {
+      }
+      this.finishTelemetrySave(success, ostream);
     } else {
       let istream = converter.convertToInputStream(pingString)
       let self = this;

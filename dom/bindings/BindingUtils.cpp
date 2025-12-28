@@ -8,6 +8,8 @@
 
 #include "BindingUtils.h"
 
+#include "AccessCheck.h"
+#include "WrapperFactory.h"
 #include "xpcprivate.h"
 #include "XPCQuickStubs.h"
 
@@ -138,8 +140,8 @@ static JSObject*
 CreateInterfaceObject(JSContext* cx, JSObject* global, JSObject* receiver,
                       JSClass* constructorClass, JSNative constructorNative,
                       unsigned ctorNargs, JSObject* proto,
-                      Prefable<JSFunctionSpec>* staticMethods,
-                      Prefable<ConstantSpec>* constants,
+                      const NativeProperties* properties,
+                      const NativeProperties* chromeOnlyProperties,
                       const char* name)
 {
   JSObject* constructor;
@@ -159,10 +161,6 @@ CreateInterfaceObject(JSContext* cx, JSObject* global, JSObject* receiver,
     constructor = JS_GetFunctionObject(fun);
   }
   if (!constructor) {
-    return NULL;
-  }
-
-  if (staticMethods && !DefinePrefable(cx, constructor, staticMethods)) {
     return NULL;
   }
 
@@ -187,8 +185,28 @@ CreateInterfaceObject(JSContext* cx, JSObject* global, JSObject* receiver,
                                   STRING_TO_JSVAL(str));
   }
 
-  if (constants && !DefinePrefable(cx, constructor, constants)) {
-    return NULL;
+  if (properties) {
+    if (properties->staticMethods &&
+        !DefinePrefable(cx, constructor, properties->staticMethods)) {
+      return nullptr;
+    }
+
+    if (properties->constants &&
+        !DefinePrefable(cx, constructor, properties->constants)) {
+      return nullptr;
+    }
+  }
+
+  if (chromeOnlyProperties) {
+    if (chromeOnlyProperties->staticMethods &&
+        !DefinePrefable(cx, constructor, chromeOnlyProperties->staticMethods)) {
+      return nullptr;
+    }
+
+    if (chromeOnlyProperties->constants &&
+        !DefinePrefable(cx, constructor, chromeOnlyProperties->constants)) {
+      return nullptr;
+    }
   }
 
   if (proto && !JS_LinkConstructorAndPrototype(cx, constructor, proto)) {
@@ -213,9 +231,8 @@ CreateInterfaceObject(JSContext* cx, JSObject* global, JSObject* receiver,
 static JSObject*
 CreateInterfacePrototypeObject(JSContext* cx, JSObject* global,
                                JSObject* parentProto, JSClass* protoClass,
-                               Prefable<JSFunctionSpec>* methods,
-                               Prefable<JSPropertySpec>* properties,
-                               Prefable<ConstantSpec>* constants)
+                               const NativeProperties* properties,
+                               const NativeProperties* chromeOnlyProperties)
 {
   JSObject* ourProto = JS_NewObjectWithUniqueType(cx, protoClass, parentProto,
                                                   global);
@@ -223,16 +240,38 @@ CreateInterfacePrototypeObject(JSContext* cx, JSObject* global,
     return NULL;
   }
 
-  if (methods && !DefinePrefable(cx, ourProto, methods)) {
-    return NULL;
+  if (properties) {
+    if (properties->methods &&
+        !DefinePrefable(cx, ourProto, properties->methods)) {
+      return nullptr;
+    }
+
+    if (properties->attributes &&
+        !DefinePrefable(cx, ourProto, properties->attributes)) {
+      return nullptr;
+    }
+
+    if (properties->constants &&
+        !DefinePrefable(cx, ourProto, properties->constants)) {
+      return nullptr;
+    }
   }
 
-  if (properties && !DefinePrefable(cx, ourProto, properties)) {
-    return NULL;
-  }
+  if (chromeOnlyProperties) {
+    if (chromeOnlyProperties->methods &&
+        !DefinePrefable(cx, ourProto, chromeOnlyProperties->methods)) {
+      return nullptr;
+    }
 
-  if (constants && !DefinePrefable(cx, ourProto, constants)) {
-    return NULL;
+    if (chromeOnlyProperties->attributes &&
+        !DefinePrefable(cx, ourProto, chromeOnlyProperties->attributes)) {
+      return nullptr;
+    }
+
+    if (chromeOnlyProperties->constants &&
+        !DefinePrefable(cx, ourProto, chromeOnlyProperties->constants)) {
+      return nullptr;
+    }
   }
 
   return ourProto;
@@ -242,17 +281,22 @@ JSObject*
 CreateInterfaceObjects(JSContext* cx, JSObject* global, JSObject *receiver,
                        JSObject* protoProto, JSClass* protoClass,
                        JSClass* constructorClass, JSNative constructor,
-                       unsigned ctorNargs, JSClass* instanceClass,
-                       Prefable<JSFunctionSpec>* methods,
-                       Prefable<JSPropertySpec>* properties,
-                       Prefable<ConstantSpec>* constants,
-                       Prefable<JSFunctionSpec>* staticMethods, const char* name)
+                       unsigned ctorNargs, const DOMClass* domClass,
+                       const NativeProperties* properties,
+                       const NativeProperties* chromeOnlyProperties,
+                       const char* name)
 {
   MOZ_ASSERT(protoClass || constructorClass || constructor,
              "Need at least one class or a constructor!");
-  MOZ_ASSERT(!(methods || properties) || protoClass,
+  MOZ_ASSERT(!((properties &&
+                (properties->methods || properties->attributes)) ||
+               (chromeOnlyProperties &&
+                (chromeOnlyProperties->methods ||
+                 chromeOnlyProperties->attributes))) || protoClass,
              "Methods or properties but no protoClass!");
-  MOZ_ASSERT(!staticMethods || constructorClass || constructor,
+  MOZ_ASSERT(!((properties && properties->staticMethods) ||
+               (chromeOnlyProperties && chromeOnlyProperties->staticMethods)) ||
+             constructorClass || constructor,
              "Static methods but no constructorClass or constructor!");
   MOZ_ASSERT(bool(name) == bool(constructorClass || constructor),
              "Must have name precisely when we have an interface object");
@@ -261,13 +305,13 @@ CreateInterfaceObjects(JSContext* cx, JSObject* global, JSObject *receiver,
   JSObject* proto;
   if (protoClass) {
     proto = CreateInterfacePrototypeObject(cx, global, protoProto, protoClass,
-                                           methods, properties, constants);
+                                           properties, chromeOnlyProperties);
     if (!proto) {
       return NULL;
     }
 
     js::SetReservedSlot(proto, DOM_PROTO_INSTANCE_CLASS_SLOT,
-                        JS::PrivateValue(instanceClass));
+                        JS::PrivateValue(const_cast<DOMClass*>(domClass)));
   }
   else {
     proto = NULL;
@@ -277,7 +321,7 @@ CreateInterfaceObjects(JSContext* cx, JSObject* global, JSObject *receiver,
   if (constructorClass || constructor) {
     interface = CreateInterfaceObject(cx, global, receiver, constructorClass,
                                       constructor, ctorNargs, proto,
-                                      staticMethods, constants, name);
+                                      properties, chromeOnlyProperties, name);
     if (!interface) {
       return NULL;
     }
@@ -333,10 +377,8 @@ JSBool
 InstanceClassHasProtoAtDepth(JSHandleObject protoObject, uint32_t protoID,
                              uint32_t depth)
 {
-  JSClass* instanceClass = static_cast<JSClass*>(
+  const DOMClass* domClass = static_cast<DOMClass*>(
     js::GetReservedSlot(protoObject, DOM_PROTO_INSTANCE_CLASS_SLOT).toPrivate());
-  MOZ_ASSERT(IsDOMClass(instanceClass));
-  DOMJSClass* domClass = DOMJSClass::FromJSClass(instanceClass);
   return (uint32_t)domClass->mInterfaceChain[depth] == protoID;
 }
 
@@ -377,13 +419,10 @@ QueryInterface(JSContext* cx, unsigned argc, JS::Value* vp)
   if (!obj)
       return false;
 
-  JSClass* clasp = js::GetObjectJSClass(obj);
-  if (!IsDOMClass(clasp) ||
-      !DOMJSClass::FromJSClass(clasp)->mDOMObjectIsISupports) {
+  nsISupports* native;
+  if (!UnwrapDOMObjectToISupports(obj, native)) {
     return Throw<true>(cx, NS_ERROR_FAILURE);
   }
-
-  nsISupports* native = UnwrapDOMObject<nsISupports>(obj);
 
   if (argc < 1) {
     return Throw<true>(cx, NS_ERROR_XPC_NOT_ENOUGH_ARGS);
@@ -423,103 +462,100 @@ ThrowingConstructor(JSContext* cx, unsigned argc, JS::Value* vp)
   return ThrowErrorMessage(cx, MSG_ILLEGAL_CONSTRUCTOR);
 }
 
-bool
+static bool
 XrayResolveProperty(JSContext* cx, JSObject* wrapper, jsid id,
                     JSPropertyDescriptor* desc,
-                    // And the things we need to determine the descriptor
-                    Prefable<JSFunctionSpec>* methods,
-                    jsid* methodIds,
-                    JSFunctionSpec* methodSpecs,
-                    size_t methodCount,
-                    Prefable<JSPropertySpec>* attributes,
-                    jsid* attributeIds,
-                    JSPropertySpec* attributeSpecs,
-                    size_t attributeCount,
-                    Prefable<ConstantSpec>* constants,
-                    jsid* constantIds,
-                    ConstantSpec* constantSpecs,
-                    size_t constantCount)
+                    const NativeProperties* nativeProperties)
 {
-  for (size_t prefIdx = 0; prefIdx < methodCount; ++prefIdx) {
-    MOZ_ASSERT(methods[prefIdx].specs);
-    if (methods[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = methods[prefIdx].specs - methodSpecs;
-      for ( ; methodIds[i] != JSID_VOID; ++i) {
-        if (id == methodIds[i]) {
-          JSFunction *fun = JS_NewFunctionById(cx, methodSpecs[i].call.op,
-                                               methodSpecs[i].nargs, 0,
-                                               wrapper, id);
-          if (!fun)
+  if (nativeProperties->methods) {
+    Prefable<JSFunctionSpec>* method;
+    for (method = nativeProperties->methods; method->specs; ++method) {
+      if (method->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = method->specs - nativeProperties->methodsSpecs;
+        for ( ; nativeProperties->methodIds[i] != JSID_VOID; ++i) {
+          if (id == nativeProperties->methodIds[i]) {
+            JSFunctionSpec& methodSpec = nativeProperties->methodsSpecs[i];
+            JSFunction *fun = JS_NewFunctionById(cx, methodSpec.call.op,
+                                                 methodSpec.nargs, 0,
+                                                 wrapper, id);
+            if (!fun) {
               return false;
-          SET_JITINFO(fun, methodSpecs[i].call.info);
-          JSObject *funobj = JS_GetFunctionObject(fun);
-          desc->value.setObject(*funobj);
-          desc->attrs = methodSpecs[i].flags;
-          desc->obj = wrapper;
-          desc->setter = nullptr;
-          desc->getter = nullptr;
-          return true;
+            }
+            SET_JITINFO(fun, methodSpec.call.info);
+            JSObject *funobj = JS_GetFunctionObject(fun);
+            desc->value.setObject(*funobj);
+            desc->attrs = methodSpec.flags;
+            desc->obj = wrapper;
+            desc->setter = nullptr;
+            desc->getter = nullptr;
+            return true;
+          }
         }
       }
     }
   }
 
-  for (size_t prefIdx = 0; prefIdx < attributeCount; ++prefIdx) {
-    MOZ_ASSERT(attributes[prefIdx].specs);
-    if (attributes[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = attributes[prefIdx].specs - attributeSpecs;
-      for ( ; attributeIds[i] != JSID_VOID; ++i) {
-        if (id == attributeIds[i]) {
-          // Because of centralization, we need to make sure we fault in the
-          // JitInfos as well. At present, until the JSAPI changes, the easiest
-          // way to do this is wrap them up as functions ourselves.
-          desc->attrs = attributeSpecs[i].flags & ~JSPROP_NATIVE_ACCESSORS;
-          // They all have getters, so we can just make it.
-          JSObject *global = JS_GetGlobalForObject(cx, wrapper);
-          JSFunction *fun = JS_NewFunction(cx, (JSNative)attributeSpecs[i].getter.op,
-                                           0, 0, global, NULL);
-          if (!fun)
-            return false;
-          SET_JITINFO(fun, attributeSpecs[i].getter.info);
-          JSObject *funobj = JS_GetFunctionObject(fun);
-          desc->getter = js::CastAsJSPropertyOp(funobj);
-          desc->attrs |= JSPROP_GETTER;
-          if (attributeSpecs[i].setter.op) {
-            // We have a setter! Make it.
-            fun = JS_NewFunction(cx, (JSNative)attributeSpecs[i].setter.op,
-                                 1, 0, global, NULL);
+  if (nativeProperties->attributes) {
+    Prefable<JSPropertySpec>* attr;
+    for (attr = nativeProperties->attributes; attr->specs; ++attr) {
+      if (attr->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = attr->specs - nativeProperties->attributeSpecs;
+        for ( ; nativeProperties->attributeIds[i] != JSID_VOID; ++i) {
+          if (id == nativeProperties->attributeIds[i]) {
+            JSPropertySpec& attrSpec = nativeProperties->attributeSpecs[i];
+            // Because of centralization, we need to make sure we fault in the
+            // JitInfos as well. At present, until the JSAPI changes, the easiest
+            // way to do this is wrap them up as functions ourselves.
+            desc->attrs = attrSpec.flags & ~JSPROP_NATIVE_ACCESSORS;
+            // They all have getters, so we can just make it.
+            JSObject *global = JS_GetGlobalForObject(cx, wrapper);
+            JSFunction *fun = JS_NewFunction(cx, (JSNative)attrSpec.getter.op,
+                                             0, 0, global, nullptr);
             if (!fun)
               return false;
-            SET_JITINFO(fun, attributeSpecs[i].setter.info);
-            funobj = JS_GetFunctionObject(fun);
-            desc->setter = js::CastAsJSStrictPropertyOp(funobj);
-            desc->attrs |= JSPROP_SETTER;
-          } else {
-            desc->setter = NULL;
+            SET_JITINFO(fun, attrSpec.getter.info);
+            JSObject *funobj = JS_GetFunctionObject(fun);
+            desc->getter = js::CastAsJSPropertyOp(funobj);
+            desc->attrs |= JSPROP_GETTER;
+            if (attrSpec.setter.op) {
+              // We have a setter! Make it.
+              fun = JS_NewFunction(cx, (JSNative)attrSpec.setter.op, 1, 0,
+                                   global, nullptr);
+              if (!fun)
+                return false;
+              SET_JITINFO(fun, attrSpec.setter.info);
+              funobj = JS_GetFunctionObject(fun);
+              desc->setter = js::CastAsJSStrictPropertyOp(funobj);
+              desc->attrs |= JSPROP_SETTER;
+            } else {
+              desc->setter = nullptr;
+            }
+            desc->obj = wrapper;
+            return true;
           }
-          desc->obj = wrapper;
-          return true;
         }
       }
     }
   }
 
-  for (size_t prefIdx = 0; prefIdx < constantCount; ++prefIdx) {
-    MOZ_ASSERT(constants[prefIdx].specs);
-    if (constants[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = constants[prefIdx].specs - constantSpecs;
-      for ( ; constantIds[i] != JSID_VOID; ++i) {
-        if (id == constantIds[i]) {
-          desc->attrs = JSPROP_ENUMERATE | JSPROP_READONLY | JSPROP_PERMANENT;
-          desc->obj = wrapper;
-          desc->value = constantSpecs[i].value;
-          return true;
+  if (nativeProperties->constants) {
+    Prefable<ConstantSpec>* constant;
+    for (constant = nativeProperties->constants; constant->specs; ++constant) {
+      if (constant->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = constant->specs - nativeProperties->constantSpecs;
+        for ( ; nativeProperties->constantIds[i] != JSID_VOID; ++i) {
+          if (id == nativeProperties->constantIds[i]) {
+            desc->attrs = JSPROP_ENUMERATE | JSPROP_READONLY | JSPROP_PERMANENT;
+            desc->obj = wrapper;
+            desc->value = nativeProperties->constantSpecs[i].value;
+            return true;
+          }
         }
       }
     }
@@ -529,65 +565,140 @@ XrayResolveProperty(JSContext* cx, JSObject* wrapper, jsid id,
 }
 
 bool
-XrayEnumerateProperties(JS::AutoIdVector& props,
-                        Prefable<JSFunctionSpec>* methods,
-                        jsid* methodIds,
-                        JSFunctionSpec* methodSpecs,
-                        size_t methodCount,
-                        Prefable<JSPropertySpec>* attributes,
-                        jsid* attributeIds,
-                        JSPropertySpec* attributeSpecs,
-                        size_t attributeCount,
-                        Prefable<ConstantSpec>* constants,
-                        jsid* constantIds,
-                        ConstantSpec* constantSpecs,
-                        size_t constantCount)
+XrayResolveProperty(JSContext* cx, JSObject* wrapper, jsid id,
+                    JSPropertyDescriptor* desc,
+                    const NativeProperties* nativeProperties,
+                    const NativeProperties* chromeOnlyNativeProperties)
 {
-  for (size_t prefIdx = 0; prefIdx < methodCount; ++prefIdx) {
-    MOZ_ASSERT(methods[prefIdx].specs);
-    if (methods[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = methods[prefIdx].specs - methodSpecs;
-      for ( ; methodIds[i] != JSID_VOID; ++i) {
-        if ((methodSpecs[i].flags & JSPROP_ENUMERATE) &&
-            !props.append(methodIds[i])) {
-          return false;
+  if (nativeProperties &&
+      !XrayResolveProperty(cx, wrapper, id, desc, nativeProperties)) {
+    return false;
+  }
+
+  if (!desc->obj &&
+      chromeOnlyNativeProperties &&
+      xpc::AccessCheck::isChrome(js::GetObjectCompartment(wrapper)) &&
+      !XrayResolveProperty(cx, wrapper, id, desc, chromeOnlyNativeProperties)) {
+    return false;
+  }
+
+  return true;
+}
+
+bool
+XrayEnumerateProperties(JS::AutoIdVector& props,
+                        const NativeProperties* nativeProperties)
+{
+  if (nativeProperties->methods) {
+    Prefable<JSFunctionSpec>* method;
+    for (method = nativeProperties->methods; method->specs; ++method) {
+      if (method->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = method->specs - nativeProperties->methodsSpecs;
+        for ( ; nativeProperties->methodIds[i] != JSID_VOID; ++i) {
+          if ((nativeProperties->methodsSpecs[i].flags & JSPROP_ENUMERATE) &&
+              !props.append(nativeProperties->methodIds[i])) {
+            return false;
+          }
         }
       }
     }
   }
 
-  for (size_t prefIdx = 0; prefIdx < attributeCount; ++prefIdx) {
-    MOZ_ASSERT(attributes[prefIdx].specs);
-    if (attributes[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = attributes[prefIdx].specs - attributeSpecs;
-      for ( ; attributeIds[i] != JSID_VOID; ++i) {
-        if ((attributeSpecs[i].flags & JSPROP_ENUMERATE) &&
-            !props.append(attributeIds[i])) {
-          return false;
+  if (nativeProperties->attributes) {
+    Prefable<JSPropertySpec>* attr;
+    for (attr = nativeProperties->attributes; attr->specs; ++attr) {
+      if (attr->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = attr->specs - nativeProperties->attributeSpecs;
+        for ( ; nativeProperties->attributeIds[i] != JSID_VOID; ++i) {
+          if ((nativeProperties->attributeSpecs[i].flags & JSPROP_ENUMERATE) &&
+              !props.append(nativeProperties->attributeIds[i])) {
+            return false;
+          }
         }
       }
     }
   }
 
-  for (size_t prefIdx = 0; prefIdx < constantCount; ++prefIdx) {
-    MOZ_ASSERT(constants[prefIdx].specs);
-    if (constants[prefIdx].enabled) {
-      // Set i to be the index into our full list of ids/specs that we're
-      // looking at now.
-      size_t i = constants[prefIdx].specs - constantSpecs;
-      for ( ; constantIds[i] != JSID_VOID; ++i) {
-        if (!props.append(constantIds[i])) {
-          return false;
+  if (nativeProperties->constants) {
+    Prefable<ConstantSpec>* constant;
+    for (constant = nativeProperties->constants; constant->specs; ++constant) {
+      if (constant->enabled) {
+        // Set i to be the index into our full list of ids/specs that we're
+        // looking at now.
+        size_t i = constant->specs - nativeProperties->constantSpecs;
+        for ( ; nativeProperties->constantIds[i] != JSID_VOID; ++i) {
+          if (!props.append(nativeProperties->constantIds[i])) {
+            return false;
+          }
         }
       }
     }
   }
 
   return true;
+}
+
+bool
+XrayEnumerateProperties(JSObject* wrapper,
+                        JS::AutoIdVector& props,
+                        const NativeProperties* nativeProperties,
+                        const NativeProperties* chromeOnlyNativeProperties)
+{
+  if (nativeProperties &&
+      !XrayEnumerateProperties(props, nativeProperties)) {
+    return false;
+  }
+
+  if (chromeOnlyNativeProperties &&
+      xpc::AccessCheck::isChrome(js::GetObjectCompartment(wrapper)) &&
+      !XrayEnumerateProperties(props, chromeOnlyNativeProperties)) {
+    return false;
+  }
+
+  return true;
+}
+
+bool
+GetPropertyOnPrototype(JSContext* cx, JSObject* proxy, jsid id, bool* found,
+                       JS::Value* vp)
+{
+  JSObject* proto = js::GetObjectProto(proxy);
+  if (!proto) {
+    *found = false;
+    return true;
+  }
+
+  JSBool hasProp;
+  if (!JS_HasPropertyById(cx, proto, id, &hasProp)) {
+    return false;
+  }
+
+  *found = hasProp;
+  if (!hasProp || !vp) {
+    return true;
+  }
+
+  return JS_ForwardGetPropertyTo(cx, proto, id, proxy, vp);
+}
+
+bool
+HasPropertyOnPrototype(JSContext* cx, JSObject* proxy, DOMProxyHandler* handler,
+                       jsid id)
+{
+  Maybe<JSAutoCompartment> ac;
+  if (xpc::WrapperFactory::IsXrayWrapper(proxy)) {
+    proxy = js::UnwrapObject(proxy);
+    ac.construct(cx, proxy);
+  }
+  MOZ_ASSERT(js::IsProxy(proxy) && js::GetProxyHandler(proxy) == handler);
+
+  bool found;
+  // We ignore an error from GetPropertyOnPrototype.
+  return !GetPropertyOnPrototype(cx, proxy, id, &found, NULL) || found;
 }
 
 } // namespace dom

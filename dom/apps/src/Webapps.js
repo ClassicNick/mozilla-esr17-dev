@@ -10,28 +10,11 @@ const Cr = Components.results;
 Cu.import("resource://gre/modules/XPCOMUtils.jsm");
 Cu.import("resource://gre/modules/Services.jsm");
 Cu.import("resource://gre/modules/DOMRequestHelper.jsm");
+Cu.import("resource://gre/modules/ObjectWrapper.jsm");
 
-XPCOMUtils.defineLazyGetter(this, "cpmm", function() {
-  return Cc["@mozilla.org/childprocessmessagemanager;1"].getService(Ci.nsIFrameMessageManager);
-});
-
-// Makes sure that we expose correctly chrome JS objects to content.
-function wrapObjectIn(aObject, aCtxt) {
-  let res = Cu.createObjectIn(aCtxt);
-  let propList = { };
-  for (let prop in aObject) {
-    propList[prop] = {
-      enumerable: true,
-      configurable: true,
-      writable: true,
-      value: (typeof(aObject[prop]) == "object") ? wrapObjectIn(aObject[prop], aCtxt)
-                                                 : aObject[prop]
-    }
-  }
-  Object.defineProperties(res, propList);
-  Cu.makeObjectPropsNormal(res);
-  return res;
-};
+XPCOMUtils.defineLazyServiceGetter(this, "cpmm",
+                                   "@mozilla.org/childprocessmessagemanager;1",
+                                   "nsIMessageSender");
 
 function convertAppsArray(aApps, aWindow) {
   let apps = Cu.createArrayIn(aWindow);
@@ -51,10 +34,21 @@ WebappsRegistry.prototype = {
   __proto__: DOMRequestIpcHelper.prototype,
   __exposedProps__: {
                       install: 'r',
+#ifdef MOZ_PHOENIX
+# Firefox Desktop: installPackage not implemented
+#elifdef ANDROID
+#ifndef MOZ_WIDGET_GONK
+# Firefox Android (Fennec): installPackage not implemented
+#else
+# B2G Gonk: installPackage implemented
                       installPackage: 'r',
+#endif
+#else
+# B2G Desktop and others: installPackage implementation status varies
+                      installPackage: 'r',
+#endif
                       getSelf: 'r',
                       getInstalled: 'r',
-                      getNotInstalled: 'r',
                       mgmt: 'r'
                      },
 
@@ -101,9 +95,6 @@ WebappsRegistry.prototype = {
       case "Webapps:GetInstalled:Return:OK":
         Services.DOMRequest.fireSuccess(req, convertAppsArray(msg.apps, this._window));
         break;
-      case "Webapps:GetNotInstalled:Return:OK":
-        Services.DOMRequest.fireSuccess(req, convertAppsArray(msg.apps, this._window));
-        break;
       case "Webapps:GetSelf:Return:KO":
         Services.DOMRequest.fireError(req, "ERROR");
         break;
@@ -116,9 +107,21 @@ WebappsRegistry.prototype = {
     return uri.prePath; 
   },
 
+  _validateScheme: function(aURL) {
+    let scheme = Services.io.newURI(aURL, null, null).scheme;
+    if (scheme != "http" && scheme != "https") {
+      throw new Components.Exception(
+        "INVALID_URL_SCHEME: '" + scheme + "'; must be 'http' or 'https'",
+        Cr.NS_ERROR_FAILURE
+      );
+    }
+  },
+
   // mozIDOMApplicationRegistry implementation
   
   install: function(aURL, aParams) {
+    this._validateScheme(aURL);
+
     let installURL = this._window.location.href;
     let installOrigin = this._getOrigin(installURL);
     let request = this.createRequest();
@@ -179,15 +182,21 @@ WebappsRegistry.prototype = {
     return request;
   },
 
-  getNotInstalled: function() {
-    let request = this.createRequest();
-    cpmm.sendAsyncMessage("Webapps:GetNotInstalled", { origin: this._getOrigin(this._window.location.href),
-                                                       oid: this._id,
-                                                       requestID: this.getRequestId(request) });
-    return request;
+  get mgmt() {
+    if (!this._mgmt)
+      this._mgmt = new WebappsApplicationMgmt(this._window);
+    return this._mgmt;
   },
 
+  uninit: function() {
+    this._mgmt = null;
+  },
+
+  // mozIDOMApplicationRegistry2 implementation
+
   installPackage: function(aPackageURL, aParams) {
+    this._validateScheme(aPackageURL);
+
     let request = this.createRequest();
     let requestID = this.getRequestId(request);
 
@@ -205,20 +214,10 @@ WebappsRegistry.prototype = {
     return request;
   },
 
-  get mgmt() {
-    if (!this._mgmt)
-      this._mgmt = new WebappsApplicationMgmt(this._window);
-    return this._mgmt;
-  },
-
-  uninit: function() {
-    this._mgmt = null;
-  },
-
   // nsIDOMGlobalPropertyInitializer implementation
   init: function(aWindow) {
     this.initHelper(aWindow, ["Webapps:Install:Return:OK", "Webapps:Install:Return:KO",
-                              "Webapps:GetInstalled:Return:OK", "Webapps:GetNotInstalled:Return:OK",
+                              "Webapps:GetInstalled:Return:OK",
                               "Webapps:GetSelf:Return:OK", "Webapps:GetSelf:Return:KO"]);
 
     let util = this._window.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowUtils);
@@ -227,11 +226,39 @@ WebappsRegistry.prototype = {
   
   classID: Components.ID("{fff440b3-fae2-45c1-bf03-3b5a2e432270}"),
 
-  QueryInterface: XPCOMUtils.generateQI([Ci.mozIDOMApplicationRegistry, Ci.nsIDOMGlobalPropertyInitializer]),
+  QueryInterface: XPCOMUtils.generateQI([Ci.mozIDOMApplicationRegistry,
+#ifdef MOZ_PHOENIX
+# Firefox Desktop: installPackage not implemented
+#elifdef ANDROID
+#ifndef MOZ_WIDGET_GONK
+# Firefox Android (Fennec): installPackage not implemented
+#else
+# B2G Gonk: installPackage implemented
+                                         Ci.mozIDOMApplicationRegistry2,
+#endif
+#else
+# B2G Desktop and others: installPackage implementation status varies
+                                         Ci.mozIDOMApplicationRegistry2,
+#endif
+                                         Ci.nsIDOMGlobalPropertyInitializer]),
   
   classInfo: XPCOMUtils.generateCI({classID: Components.ID("{fff440b3-fae2-45c1-bf03-3b5a2e432270}"),
                                     contractID: "@mozilla.org/webapps;1",
-                                    interfaces: [Ci.mozIDOMApplicationRegistry],
+                                    interfaces: [Ci.mozIDOMApplicationRegistry,
+#ifdef MOZ_PHOENIX
+# Firefox Desktop: installPackage not implemented
+#elifdef ANDROID
+#ifndef MOZ_WIDGET_GONK
+# Firefox Android (Fennec): installPackage not implemented
+#else
+# B2G Gonk: installPackage implemented
+                                                 Ci.mozIDOMApplicationRegistry2,
+#endif
+#else
+# B2G Desktop and others: installPackage implementation status varies
+                                                 Ci.mozIDOMApplicationRegistry2,
+#endif
+                                                 ],
                                     flags: Ci.nsIClassInfo.DOM_OBJECT,
                                     classDescription: "Webapps Registry"})
 }
@@ -268,7 +295,7 @@ WebappsApplication.prototype = {
 
   init: function(aWindow, aOrigin, aManifest, aManifestURL, aReceipts, aInstallOrigin, aInstallTime) {
     this.origin = aOrigin;
-    this.manifest = wrapObjectIn(aManifest, aWindow);
+    this.manifest = ObjectWrapper.wrap(aManifest, aWindow);
     this.manifestURL = aManifestURL;
     this.receipts = aReceipts;
     this.installOrigin = aInstallOrigin;
@@ -359,7 +386,8 @@ function WebappsApplicationMgmt(aWindow) {
   this.hasPrivileges = perm == Ci.nsIPermissionManager.ALLOW_ACTION;
 
   this.initHelper(aWindow, ["Webapps:GetAll:Return:OK", "Webapps:GetAll:Return:KO",
-                            "Webapps:Install:Return:OK", "Webapps:Uninstall:Return:OK"]);
+                            "Webapps:Install:Return:OK", "Webapps:Uninstall:Return:OK",
+                            "Webapps:GetNotInstalled:Return:OK"]);
 
   this._oninstall = null;
   this._onuninstall = null;
@@ -369,6 +397,7 @@ WebappsApplicationMgmt.prototype = {
   __proto__: DOMRequestIpcHelper.prototype,
   __exposedProps__: {
                       getAll: 'r',
+                      getNotInstalled: 'r',
                       oninstall: 'rw',
                       onuninstall: 'rw'
                      },
@@ -383,6 +412,13 @@ WebappsApplicationMgmt.prototype = {
     cpmm.sendAsyncMessage("Webapps:GetAll", { oid: this._id,
                                               requestID: this.getRequestId(request),
                                               hasPrivileges: this.hasPrivileges });
+    return request;
+  },
+
+  getNotInstalled: function() {
+    let request = this.createRequest();
+    cpmm.sendAsyncMessage("Webapps:GetNotInstalled", { oid: this._id,
+                                                       requestID: this.getRequestId(request) });
     return request;
   },
 
@@ -422,6 +458,9 @@ WebappsApplicationMgmt.prototype = {
         break;
       case "Webapps:GetAll:Return:KO":
         Services.DOMRequest.fireError(req, "DENIED");
+        break;
+      case "Webapps:GetNotInstalled:Return:OK":
+        Services.DOMRequest.fireSuccess(req, convertAppsArray(msg.apps, this._window));
         break;
       case "Webapps:Install:Return:OK":
         if (this._oninstall) {

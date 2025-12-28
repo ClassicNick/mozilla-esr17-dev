@@ -22,7 +22,6 @@
 #if (MOZ_WIDGET_GTK == 3)
 #include <gtk/gtkx.h>
 #endif
-#include "gtk2compat.h"
 #endif
 
 #include "nsIFile.h"
@@ -182,8 +181,9 @@ PluginModuleChild::Init(const std::string& aPluginFilename,
     if (!mLibrary)
 #endif
     {
-        DebugOnly<nsresult> rv = pluginFile.LoadPlugin(&mLibrary);
-        NS_ASSERTION(NS_OK == rv, "trouble with mPluginFile");
+        nsresult rv = pluginFile.LoadPlugin(&mLibrary);
+        if (NS_FAILED(rv))
+            return false;
     }
     NS_ASSERTION(mLibrary, "couldn't open shared object");
 
@@ -671,7 +671,7 @@ PluginModuleChild::QuickExit()
 
 PCrashReporterChild*
 PluginModuleChild::AllocPCrashReporter(mozilla::dom::NativeThreadId* id,
-                                       PRUint32* processType)
+                                       uint32_t* processType)
 {
     return new CrashReporterChild();
 }
@@ -687,7 +687,7 @@ bool
 PluginModuleChild::AnswerPCrashReporterConstructor(
         PCrashReporterChild* actor,
         mozilla::dom::NativeThreadId* id,
-        PRUint32* processType)
+        uint32_t* processType)
 {
 #ifdef MOZ_CRASHREPORTER
     *id = CrashReporter::CurrentThreadId();
@@ -1053,8 +1053,10 @@ _geturlnotify(NPP aNPP,
     StreamNotifyChild* sn = new StreamNotifyChild(url);
 
     NPError err;
-    InstCast(aNPP)->CallPStreamNotifyConstructor(
-        sn, url, NullableString(aTarget), false, nsCString(), false, &err);
+    if (!InstCast(aNPP)->CallPStreamNotifyConstructor(
+           sn, url, NullableString(aTarget), false, nsCString(), false, &err)) {
+        NS_RUNTIMEABORT("StreamNotify constructor failed");
+    }
 
     if (NPERR_NO_ERROR == err) {
         // If NPN_PostURLNotify fails, the parent will immediately send us
@@ -1164,9 +1166,11 @@ _posturlnotify(NPP aNPP,
     StreamNotifyChild* sn = new StreamNotifyChild(url);
 
     NPError err;
-    InstCast(aNPP)->CallPStreamNotifyConstructor(
-        sn, url, NullableString(aTarget), true,
-        nsCString(aBuffer, aLength), aIsFile, &err);
+    if (!InstCast(aNPP)->CallPStreamNotifyConstructor(
+            sn, url, NullableString(aTarget), true,
+            nsCString(aBuffer, aLength), aIsFile, &err)) {
+        NS_RUNTIMEABORT("StreamNotify constructor failed");
+    }
 
     if (NPERR_NO_ERROR == err) {
         // If NPN_PostURLNotify fails, the parent will immediately send us
@@ -2309,7 +2313,7 @@ void
 PluginModuleChild::ExitedCall()
 {
     NS_ASSERTION(mIncallPumpingStack.Length(), "mismatched entered/exited");
-    PRUint32 len = mIncallPumpingStack.Length();
+    uint32_t len = mIncallPumpingStack.Length();
     const IncallFrame& f = mIncallPumpingStack[len - 1];
     if (f._spinning)
         MessageLoop::current()->SetNestableTasksAllowed(f._savedNestableTasksAllowed);
@@ -2346,7 +2350,7 @@ LRESULT CALLBACK
 PluginModuleChild::NestedInputEventHook(int nCode, WPARAM wParam, LPARAM lParam)
 {
     PluginModuleChild* self = current();
-    PRUint32 len = self->mIncallPumpingStack.Length();
+    uint32_t len = self->mIncallPumpingStack.Length();
     if (nCode >= 0 && len && !self->mIncallPumpingStack[len - 1]._spinning) {
         MessageLoop* loop = MessageLoop::current();
         self->SendProcessNativeEventsInRPCCall();

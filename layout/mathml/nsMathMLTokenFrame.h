@@ -35,13 +35,17 @@ public:
   virtual eMathMLFrameType GetMathMLFrameType();
 
   NS_IMETHOD
-  Init(nsIContent*      aContent,
-       nsIFrame*        aParent,
-       nsIFrame*        aPrevInFlow);
-
-  NS_IMETHOD
   SetInitialChildList(ChildListID     aListID,
                       nsFrameList&    aChildList);
+
+  NS_IMETHOD
+  AppendFrames(ChildListID            aListID,
+               nsFrameList&           aChildList);
+
+  NS_IMETHOD
+  InsertFrames(ChildListID            aListID,
+               nsIFrame*              aPrevFrame,
+               nsFrameList&           aChildList);
 
   NS_IMETHOD
   Reflow(nsPresContext*          aPresContext,
@@ -57,12 +61,12 @@ public:
   virtual void MarkIntrinsicWidthsDirty();
 
   NS_IMETHOD
-  AttributeChanged(PRInt32         aNameSpaceID,
+  AttributeChanged(int32_t         aNameSpaceID,
                    nsIAtom*        aAttribute,
-                   PRInt32         aModType);
+                   int32_t         aModType);
 
   virtual nsresult
-  ChildListChanged(PRInt32 aModType)
+  ChildListChanged(int32_t aModType)
   {
     ProcessTextData();
     return nsMathMLContainerFrame::ChildListChanged(aModType);
@@ -83,6 +87,8 @@ protected:
 
   // helper to set the quotes of <ms>
   void SetQuotes(bool aNotify);
+
+  void ForceTrimChildTextFrames();
 };
 
 #endif /* nsMathMLTokentFrame_h___ */

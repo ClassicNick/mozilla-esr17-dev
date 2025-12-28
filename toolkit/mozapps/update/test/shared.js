@@ -12,7 +12,7 @@ const AUS_Cr = Components.results;
 const AUS_Cu = Components.utils;
 
 const PREF_APP_UPDATE_AUTO                = "app.update.auto";
-const PREF_APP_UPDATE_STAGE_ENABLED       = "app.update.stage.enabled";
+const PREF_APP_UPDATE_STAGE_ENABLED       = "app.update.staging.enabled";
 const PREF_APP_UPDATE_BACKGROUNDERRORS    = "app.update.backgroundErrors";
 const PREF_APP_UPDATE_BACKGROUNDMAXERRORS = "app.update.backgroundMaxErrors";
 const PREF_APP_UPDATE_CERTS_BRANCH        = "app.update.certs.";
@@ -79,6 +79,8 @@ const PERMS_DIRECTORY = 0755;
 
 const DEFAULT_UPDATE_VERSION = "999999.0";
 
+var gChannel;
+
 #include sharedUpdateXML.js
 
 AUS_Cu.import("resource://gre/modules/Services.jsm");
@@ -112,6 +114,10 @@ XPCOMUtils.defineLazyGetter(this, "gDefaultPrefBranch", function test_gDPB() {
   return Services.prefs.getDefaultBranch(null);
 });
 
+XPCOMUtils.defineLazyGetter(this, "gPrefRoot", function test_gPR() {
+  return Services.prefs.getBranch(null);
+});
+
 XPCOMUtils.defineLazyGetter(this, "gZipW", function test_gZipW() {
   return AUS_Cc["@mozilla.org/zipwriter;1"].
          createInstance(AUS_Ci.nsIZipWriter);
@@ -133,13 +139,27 @@ function reloadUpdateManagerData() {
  * Sets the app.update.channel preference.
  *
  * @param  aChannel
- *         The update channel. If not specified 'test_channel' will be used.
+ *         The update channel.
  */
 function setUpdateChannel(aChannel) {
-  let channel = aChannel ? aChannel : "test_channel";
-  debugDump("setting default pref " + PREF_APP_UPDATE_CHANNEL + " to " + channel);
-  gDefaultPrefBranch.setCharPref(PREF_APP_UPDATE_CHANNEL, channel);
+  gChannel = aChannel;
+  debugDump("setting default pref " + PREF_APP_UPDATE_CHANNEL + " to " + gChannel);
+  gDefaultPrefBranch.setCharPref(PREF_APP_UPDATE_CHANNEL, gChannel);
+  gPrefRoot.addObserver(PREF_APP_UPDATE_CHANNEL, observer, false);
 }
+
+var observer = {
+  observe: function(aSubject, aTopic, aData) {
+    if (aTopic == "nsPref:changed" && aData == PREF_APP_UPDATE_CHANNEL) {
+      var channel = gDefaultPrefBranch.getCharPref(PREF_APP_UPDATE_CHANNEL);
+      if (channel != gChannel) {
+        debugDump("Changing channel from " + channel + " to " + gChannel);
+        gDefaultPrefBranch.setCharPref(PREF_APP_UPDATE_CHANNEL, gChannel);
+      }
+    }
+  },
+  QueryInterface: XPCOMUtils.generateQI([AUS_Ci.nsIObserver])
+};
 
 /**
  * Sets the app.update.url.override preference.
@@ -423,12 +443,26 @@ function cleanUpdatesDir(aDir) {
         }
         cleanUpdatesDir(entry);
         entry.permissions = PERMS_DIRECTORY;
-        entry.remove(true);
+        try {
+          entry.remove(true);
+        }
+        catch (e) {
+          dump("cleanUpdatesDir: unable to remove directory\npath: " +
+               entry.path + "\nException: " + e + "\n");
+          throw(e);
+        }
       }
     }
     else {
       entry.permissions = PERMS_FILE;
-      entry.remove(false);
+      try {
+        entry.remove(false);
+      }
+      catch (e) {
+        dump("cleanUpdatesDir: unable to remove file\npath: " + entry.path +
+             "\nException: " + e + "\n");
+        throw(e);
+      }
     }
   }
 }
@@ -460,11 +494,26 @@ function removeDirRecursive(aDir) {
     }
     else {
       entry.permissions = PERMS_FILE;
-      entry.remove(false);
+      try {
+        entry.remove(false);
+      }
+      catch (e) {
+        dump("removeDirRecursive: unable to remove file\npath: " + entry.path +
+             "\nException: " + e + "\n");
+        throw(e);
+      }
     }
   }
+
   aDir.permissions = PERMS_DIRECTORY;
-  aDir.remove(true);
+  try {
+    aDir.remove(true);
+  }
+  catch (e) {
+    dump("removeDirRecursive: unable to remove directory\npath: " + entry.path +
+         "\nException: " + e + "\n");
+    throw(e);
+  }
 }
 
 /**

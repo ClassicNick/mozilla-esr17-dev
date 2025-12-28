@@ -498,7 +498,9 @@ interface nsIDOMCSS2Properties : nsISupports
            attribute DOMString        MozColumnWidth;
                                         // raises(DOMException) on setting
 
-           attribute DOMString        MozColumnFill;
+  // Bug 813264 - column-fill was backed out of 17 in Bug 810726, but the IID
+  //              change is undesirable
+[noscript] attribute DOMString        MozColumnFill;
                                         // raises(DOMException) on setting
 
            attribute DOMString        MozColumnGap;

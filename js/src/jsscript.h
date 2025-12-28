@@ -176,10 +176,6 @@ class Bindings
     /* Return the initial shape of call objects created for this scope. */
     Shape *callObjShape() const { return callObjShape_; }
 
-    /* See Scope::extensibleParents (TODO: remove with bug 774915). */
-    inline bool extensibleParents();
-    bool setExtensibleParents(JSContext *cx);
-
     /* Convenience method to get the var index of 'arguments'. */
     unsigned argumentsVarIndex(JSContext *cx) const;
 
@@ -397,6 +393,10 @@ struct JSScript : public js::gc::Cell
                                  * or has had backedges taken. Reset if the
                                  * script's JIT code is forcibly discarded. */
 
+#if !defined(JS_METHODJIT) && JS_BITS_PER_WORD == 32
+    uint32_t        pad32;
+#endif
+
 #ifdef DEBUG
     // Unique identifier within the compartment for this script, used for
     // printing analysis information.
@@ -473,6 +473,10 @@ struct JSScript : public js::gc::Cell
                                          JSCompartment::scriptCountsMap */
     bool            hasDebugScript:1; /* script has an entry in
                                          JSCompartment::debugScriptMap */
+    bool            hasFreezeConstraints:1; /* freeze constraints for stack
+                                             * type sets have been generated */
+    bool            userBit:1; /* Opaque, used by the embedding. */
+
   private:
     /* See comments below. */
     bool            argsHasVarBinding_:1;
@@ -578,6 +582,8 @@ struct JSScript : public js::gc::Cell
     inline bool hasAnalysis();
     inline void clearAnalysis();
     inline js::analyze::ScriptAnalysis *analysis();
+
+    inline void clearPropertyReadTypes();
 
     inline bool hasGlobal() const;
     inline bool hasClearedGlobal() const;
@@ -1055,7 +1061,6 @@ class SourceCompressorThread
         // Set by finish() to tell the compression thread to exit.
         SHUTDOWN
     } state;
-    JSRuntime *rt;
     SourceCompressionToken *tok;
     PRThread *thread;
     // Protects |state| and |tok| when it's non-NULL.
@@ -1075,7 +1080,6 @@ class SourceCompressorThread
   public:
     explicit SourceCompressorThread(JSRuntime *rt)
     : state(IDLE),
-      rt(rt),
       tok(NULL),
       thread(NULL),
       lock(NULL),
@@ -1109,6 +1113,7 @@ struct SourceCompressionToken
 
     void ensureReady();
     void abort();
+    bool active() const { return !!ss; }
 };
 
 extern void
@@ -1181,10 +1186,11 @@ js_GetScriptLineExtent(JSScript *script);
 namespace js {
 
 extern unsigned
-PCToLineNumber(JSScript *script, jsbytecode *pc);
+PCToLineNumber(JSScript *script, jsbytecode *pc, unsigned *columnp = NULL);
 
 extern unsigned
-PCToLineNumber(unsigned startLine, jssrcnote *notes, jsbytecode *code, jsbytecode *pc);
+PCToLineNumber(unsigned startLine, jssrcnote *notes, jsbytecode *code, jsbytecode *pc,
+               unsigned *columnp = NULL);
 
 extern unsigned
 CurrentLine(JSContext *cx);

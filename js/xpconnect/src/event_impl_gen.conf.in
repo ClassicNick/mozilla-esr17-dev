@@ -17,11 +17,17 @@ simple_events = [
     'PopStateEvent',
     'HashChangeEvent',
     'CloseEvent',
-    'MozContactChangeEvent',
     'DeviceOrientationEvent',
     'DeviceLightEvent',
     'MozApplicationEvent',
-    'DeviceStorageChangeEvent'
+#ifdef MOZ_B2G_BT
+    'BluetoothAuthorizeEvent',
+    'BluetoothDeviceEvent',
+    'BluetoothDeviceAddressEvent',
+    'BluetoothPairingEvent',
+#endif
+    'DeviceStorageChangeEvent',
+    'PopupBlockedEvent'
   ]
 
 """ include file names """

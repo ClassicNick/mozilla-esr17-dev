@@ -7,13 +7,12 @@
 </head>
 
 <body>
-  <script class="testbody" type="application/javascript">
+  <script type="application/javascript">
   
   SimpleTest.waitForExplicitFinish();
   netscape.security.PrivilegeManager.enablePrivilege('UniversalXPConnect');
 
   const Ci = Components.interfaces;
-  const clickToPlayPref = "plugins.click_to_play";
   const utils = window.QueryInterface(Ci.nsIInterfaceRequestor).
                                     getInterface(Ci.nsIDOMWindowUtils);
 
@@ -31,7 +30,7 @@
     }, 100);
     var moveOn = function() { clearInterval(interval); nextTest(); };
   }
-  
+    
   function startFocusTest() {
     var plugin = document.getElementById('plugin');
     ok(plugin, "Got plugin element.");
@@ -44,7 +43,14 @@
     var plugin = document.getElementById('plugin');
     var objLoadingContent = plugin.QueryInterface(Ci.nsIObjectLoadingContent);
     ok(!objLoadingContent.activated, "plugin should not be activated");
-
+    
+    SimpleTest.waitForFocus(afterWindowFocus);
+  }
+    
+  function afterWindowFocus() {
+    var plugin = document.getElementById('plugin');
+    var objLoadingContent = plugin.QueryInterface(Ci.nsIObjectLoadingContent);
+    
     synthesizeMouseAtCenter(plugin, {}, window);
     var condition = function() objLoadingContent.activated;
     waitForCondition(condition, afterPluginActivation, "Waited too long for plugin to activate");
@@ -54,7 +60,11 @@
     var plugin = document.getElementById('plugin');
     var objLoadingContent = plugin.QueryInterface(Ci.nsIObjectLoadingContent);
     ok(objLoadingContent.activated, "plugin should be activated now");
-    is(plugin.getMouseUpEventCount(), 0, "Plugin should not have received mouse events yet.");
+    try {
+      is(plugin.getMouseUpEventCount(), 0, "Plugin should not have received mouse events yet.");
+    } catch(e) {
+      ok(false, "plugin.getMouseUpEventCount() shouldn't throw");
+    }
 
     synthesizeMouseAtCenter(plugin, {}, window);
     var condition = function() plugin.getMouseUpEventCount() > 0;
@@ -63,27 +73,20 @@
   
   function afterFirstClick() {
     var plugin = document.getElementById('plugin');
-    is(plugin.getMouseUpEventCount(), 1, "Plugin should have received 1 mouse up event.");
-
-    testsFinished();
-  }
-
-  function testsFinished() {
     try {
-      SpecialPowers.clearUserPref(clickToPlayPref);
-    }   
-    catch(e) {
-      ok(false, "Couldn't reset click-to-play pref");
+      is(plugin.getMouseUpEventCount(), 1, "Plugin should have received 1 mouse up event.");
+    } catch(e) {
+      ok(false, "plugin.getMouseUpEventCount() shouldn't throw");
     }
+
+    SpecialPowers.clearUserPref("plugins.click_to_play");
     SimpleTest.finish();
   }
-    
-  SpecialPowers.setBoolPref(clickToPlayPref, true);
-  netscape.security.PrivilegeManager.enablePrivilege('UniversalXPConnect');
-  
+
+  SpecialPowers.setBoolPref("plugins.click_to_play", true);
   document.write('<embed id="plugin" type="application/x-test" width="400" height="400" drawmode="solid" color="FF00FFFF"></embed>');
   SimpleTest.executeSoon(startFocusTest);
-
+                   
   </script>
 </body>
 </html>

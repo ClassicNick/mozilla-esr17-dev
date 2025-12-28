@@ -32,7 +32,7 @@ function importScripts() {
     xhr.onreadystatechange = function(aEvt) {
       if (xhr.readyState == 4) {
         if (xhr.status == 200 || xhr.status == 0) {
-          eval(xhr.responseText);
+          _evalInSandbox(xhr.responseText);
         }
         else {
           throw new Error("Unable to importScripts ["+scriptURL+"], status " + xhr.status)
@@ -65,7 +65,14 @@ function __initWorkerMessageHandler() {
         port = new WorkerPort(portid);
         ports[portid] = port;
         // and call the "onconnect" handler.
-        onconnect({ports: [port]});
+        try {
+          onconnect({ports: [port]});
+        } catch(e) {
+          // we have a bad worker and cannot continue, we need to signal
+          // an error
+          port._postControlMessage("port-connection-error", JSON.stringify(e.toString()));
+          throw e;
+        }
         break;
 
       case "port-close":

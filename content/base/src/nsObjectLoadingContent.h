@@ -77,12 +77,17 @@ class nsObjectLoadingContent : public nsImageLoadingContent
       eFallbackSuppressed = nsIObjectLoadingContent::PLUGIN_SUPPRESSED,
       // Blocked by content policy
       eFallbackUserDisabled = nsIObjectLoadingContent::PLUGIN_USER_DISABLED,
+      /// ** All values >= eFallbackClickToPlay and
+      //     <= eFallbackVulnerableNoUpdate are click-to-play types.
       // The plugin is disabled until the user clicks on it
       eFallbackClickToPlay = nsIObjectLoadingContent::PLUGIN_CLICK_TO_PLAY,
       // The plugin is vulnerable (update available)
       eFallbackVulnerableUpdatable = nsIObjectLoadingContent::PLUGIN_VULNERABLE_UPDATABLE,
       // The plugin is vulnerable (no update available)
-      eFallbackVulnerableNoUpdate = nsIObjectLoadingContent::PLUGIN_VULNERABLE_NO_UPDATE
+      eFallbackVulnerableNoUpdate = nsIObjectLoadingContent::PLUGIN_VULNERABLE_NO_UPDATE,
+      // The plugin is disabled and play preview content is displayed until
+      // the extension code enables it by sending the MozPlayPlugin event
+      eFallbackPlayPreview = nsIObjectLoadingContent::PLUGIN_PLAY_PREVIEW
     };
 
     nsObjectLoadingContent();
@@ -128,10 +133,34 @@ class nsObjectLoadingContent : public nsImageLoadingContent
     void NotifyOwnerDocumentActivityChanged();
 
     /**
+     * Returns the base URI of the object as seen by plugins. This differs from
+     * the normal codebase in that it takes <param> tags and plugin-specific
+     * quirks into account.
+     *
+     * XXX(johns): This is moving to the nsIObjectLoadingContent interface in
+     *             the future, but was landed here to avoid changing the IDL IID
+     *             on branches.
+     */
+    nsresult GetBaseURI(nsIURI **aResult);
+
+    /**
      * Used by pluginHost to know if we're loading with a channel, so it
      * will not open its own.
      */
     bool SrcStreamLoading() { return mSrcStreamLoading; };
+
+    /**
+     * Requests the plugin instance for scripting, attempting to spawn it if
+     * appropriate.
+     *
+     * The first time content js tries to access a pre-empted plugin
+     * (click-to-play or play preview), an event is dispatched.
+     *
+     * Bug 810082 - This method will be moving to the nsIObjectLoadingContent in
+     *              20+
+     */
+    nsresult ScriptRequestPluginInstance(bool callerIsContentJS,
+                                         nsNPAPIPluginInstance **aResult);
 
   protected:
     /**
@@ -196,7 +225,7 @@ class nsObjectLoadingContent : public nsImageLoadingContent
      * The default implementation supports all types but not
      * eSupportClassID or eAllowPluginSkipChannel
      */
-    virtual PRUint32 GetCapabilities() const;
+    virtual uint32_t GetCapabilities() const;
 
     /**
      * Destroys all loaded documents/plugins and releases references
@@ -266,10 +295,19 @@ class nsObjectLoadingContent : public nsImageLoadingContent
      * 
      * NOTE This function does not perform security checks, only determining the
      *      requested type and parameters of the object.
-     * 
+     *
+     * @param aJavaURI Specify that the URI will be consumed by java, which
+     *                 changes codebase parsing and URI construction. Used
+     *                 internally.
+     *
      * @return Returns a bitmask of ParameterUpdateFlags values
      */
-    ParameterUpdateFlags UpdateObjectParameters();
+    ParameterUpdateFlags UpdateObjectParameters(bool aJavaURI = false);
+
+    /**
+     * Queue a InDocCheckEvent
+     */
+    void QueueInDocCheckEvent();
 
     void NotifyContentObjectWrapper();
 
@@ -291,13 +329,18 @@ class nsObjectLoadingContent : public nsImageLoadingContent
     bool ShouldPlay(FallbackType &aReason);
 
     /**
+     * If the object should display preview content for the current mContentType
+     */
+    bool ShouldPreview();
+
+    /**
      * Helper to check if our current URI passes policy
      *
      * @param aContentPolicy [out] The result of the content policy decision
      *
      * @return true if call succeeded and NS_CP_ACCEPTED(*aContentPolicy)
      */
-    bool CheckLoadPolicy(PRInt16 *aContentPolicy);
+    bool CheckLoadPolicy(int16_t *aContentPolicy);
 
     /**
      * Helper to check if the object passes process policy. Assumes we have a
@@ -307,7 +350,7 @@ class nsObjectLoadingContent : public nsImageLoadingContent
      *
      * @return true if call succeeded and NS_CP_ACCEPTED(*aContentPolicy)
      */
-    bool CheckProcessPolicy(PRInt16 *aContentPolicy);
+    bool CheckProcessPolicy(int16_t *aContentPolicy);
 
     /**
      * Checks whether the given type is a supported document type
@@ -338,13 +381,6 @@ class nsObjectLoadingContent : public nsImageLoadingContent
      */
     void NotifyStateChanged(ObjectType aOldType, nsEventStates aOldState,
                             bool aSync, bool aNotify);
-
-    /**
-     * Fires the nsPluginErrorEvent. This function doesn't do any checks
-     * whether it should be fired, or whether the given state translates to a
-     * meaningful event
-     */
-    void FirePluginError(FallbackType aFallbackType);
 
     /**
      * Returns a ObjectType value corresponding to the type of content we would
@@ -423,18 +459,25 @@ class nsObjectLoadingContent : public nsImageLoadingContent
     // activated by PlayPlugin(). (see ShouldPlay())
     bool                        mActivated : 1;
 
+    // Used to keep track of whether or not a plugin is blocked by play-preview.
+    bool                        mPlayPreviewCanceled : 1;
+
     // Protects DoStopPlugin from reentry (bug 724781).
     bool                        mIsStopping : 1;
 
     // Protects LoadObject from re-entry
     bool                        mIsLoading : 1;
 
+    // For plugin stand-in types (click-to-play, play preview, ...) tracks
+    // whether content js has tried to access the plugin script object.
+    bool                        mScriptRequested : 1;
+
     // Used to track when we might try to instantiate a plugin instance based on
     // a src data stream being delivered to this object. When this is true we
     // don't want plugin instance instantiation code to attempt to load src data
     // again or we'll deliver duplicate streams. Should be cleared when we are
     // not loading src data.
-    bool mSrcStreamLoading;
+    bool                        mSrcStreamLoading : 1;
 
 
     nsWeakFrame                 mPrintFrame;

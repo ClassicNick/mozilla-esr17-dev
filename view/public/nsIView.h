@@ -306,6 +306,9 @@ public:
    * Returns true if the view has a widget associated with it.
    */
   bool HasWidget() const { return mWindow != nullptr; }
+  
+  void SetForcedRepaint(bool aForceRepaint) { mForcedRepaint = aForceRepaint; }
+  bool ForcedRepaint() { return mForcedRepaint; }
 
   /**
    * Make aWidget direct its events to this view.
@@ -325,7 +328,7 @@ public:
    * @param aIndent indentation depth
    * NOTE: virtual so that debugging tools not linked into gklayout can access it
    */
-  virtual void List(FILE* out, PRInt32 aIndent = 0) const;
+  virtual void List(FILE* out, int32_t aIndent = 0) const;
 #endif // DEBUG
 
   /**
@@ -352,7 +355,7 @@ protected:
   nsView            *mNextSibling;
   nsView            *mFirstChild;
   nsIFrame          *mFrame;
-  PRInt32           mZIndex;
+  int32_t           mZIndex;
   nsViewVisibility  mVis;
   // position relative our parent view origin but in our appunits
   nscoord           mPosX, mPosY;
@@ -361,8 +364,9 @@ protected:
   // in our appunits
   nsPoint           mViewToWidgetOffset;
   float             mOpacity;
-  PRUint32          mVFlags;
+  uint32_t          mVFlags;
   bool              mWidgetIsTopLevel;
+  bool              mForcedRepaint;
 
   virtual ~nsIView() {}
 

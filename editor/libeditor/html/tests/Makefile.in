@@ -80,6 +80,9 @@ MOCHITEST_FILES = \
 		test_bug757371.html \
 		test_bug767684.html \
 		test_bug780035.html \
+		test_bug787432.html \
+		test_bug790475.html \
+		test_bug796839.html \
 		$(NULL)
 
 ifneq (mobile,$(MOZ_BUILD_APP))

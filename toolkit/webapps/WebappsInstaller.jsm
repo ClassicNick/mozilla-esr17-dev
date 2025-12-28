@@ -788,7 +788,10 @@ LinuxNativeApp.prototype = {
     // The trailing semicolon is needed as written in the freedesktop specification
     let categories = "";
     for (let category of this.app.categories) {
-      categories += translations[category] + ";";
+      let catLower = category.toLowerCase();
+      if (catLower in translations) {
+        categories += translations[catLower] + ";";
+      }
     }
 
     return categories;
@@ -801,10 +804,13 @@ LinuxNativeApp.prototype = {
     let factory = Cc["@mozilla.org/xpcom/ini-processor-factory;1"]
                     .getService(Ci.nsIINIParserFactory);
 
+    let browserBundle = Services.strings.createBundle("chrome://browser/locale/browser.properties");
+
     // ${InstallDir}/webapp.ini
     let writer = factory.createINIParser(this.webappINI).QueryInterface(Ci.nsIINIParserWriter);
     writer.setString("Webapp", "Name", this.appName);
     writer.setString("Webapp", "Profile", this.uniqueName);
+    writer.setString("Webapp", "UninstallMsg", browserBundle.formatStringFromName("webapps.uninstall.notification", [this.appName], 1));
     writer.setString("WebappRT", "InstallDir", this.runtimeFolder.path);
     writer.writeFile();
 
@@ -822,6 +828,10 @@ LinuxNativeApp.prototype = {
     let categories = this._translateCategories();
     if (categories)
       writer.setString("Desktop Entry", "Categories", categories);
+
+    writer.setString("Desktop Entry", "Actions", "Uninstall;");
+    writer.setString("Desktop Action Uninstall", "Name", browserBundle.GetStringFromName("webapps.uninstall.label"));
+    writer.setString("Desktop Action Uninstall", "Exec", this.webapprt.path + " -remove");
 
     writer.writeFile();
   },

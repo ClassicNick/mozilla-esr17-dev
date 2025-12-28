@@ -28,7 +28,7 @@ namespace {
 
 IDBTransaction* gCurrentTransaction = nullptr;
 
-const PRUint32 kProgressHandlerGranularity = 1000;
+const uint32_t kProgressHandlerGranularity = 1000;
 
 class TransactionPoolEventTarget : public StackBasedEventTarget
 {
@@ -288,8 +288,6 @@ AsyncConnectionHelper::Run()
     mResultCode = DoDatabaseWork(connection);
 
     if (mDatabase) {
-      IndexedDatabaseManager::SetCurrentWindow(nullptr);
-
       // Release or roll back the savepoint depending on the error code.
       if (hasSavepoint) {
         NS_ASSERTION(mTransaction, "Huh?!");
@@ -300,6 +298,10 @@ AsyncConnectionHelper::Run()
           mTransaction->RollbackSavepoint();
         }
       }
+
+      // Don't unset this until we're sure that all SQLite activity has
+      // completed!
+      IndexedDatabaseManager::SetCurrentWindow(nullptr);
     }
   }
   else {
@@ -543,7 +545,7 @@ AsyncConnectionHelper::ConvertCloneReadInfosToArray(
 
   nsresult rv = ConvertCloneReadInfosToArrayInternal(aCx, aReadInfos, aResult);
 
-  for (PRUint32 index = 0; index < aReadInfos.Length(); index++) {
+  for (uint32_t index = 0; index < aReadInfos.Length(); index++) {
     aReadInfos[index].mCloneBuffer.clear();
   }
   aReadInfos.Clear();
@@ -575,7 +577,7 @@ StackBasedEventTarget::QueryInterface(REFNSIID aIID,
 
 NS_IMETHODIMP
 MainThreadEventTarget::Dispatch(nsIRunnable* aRunnable,
-                                PRUint32 aFlags)
+                                uint32_t aFlags)
 {
   NS_ASSERTION(aRunnable, "Null pointer!");
 
@@ -592,7 +594,7 @@ MainThreadEventTarget::IsOnCurrentThread(bool* aIsOnCurrentThread)
 
 NS_IMETHODIMP
 TransactionPoolEventTarget::Dispatch(nsIRunnable* aRunnable,
-                                     PRUint32 aFlags)
+                                     uint32_t aFlags)
 {
   NS_ASSERTION(aRunnable, "Null pointer!");
   NS_ASSERTION(aFlags == NS_DISPATCH_NORMAL, "Unsupported!");
@@ -615,7 +617,7 @@ TransactionPoolEventTarget::IsOnCurrentThread(bool* aIsOnCurrentThread)
 
 NS_IMETHODIMP
 NoDispatchEventTarget::Dispatch(nsIRunnable* aRunnable,
-                                PRUint32 aFlags)
+                                uint32_t aFlags)
 {
   nsCOMPtr<nsIRunnable> runnable = aRunnable;
   return NS_OK;

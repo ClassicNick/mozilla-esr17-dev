@@ -69,7 +69,7 @@ extern PRLogModuleInfo *gHttpLog;
 #define NS_HTTP_VERSION_1_0     10
 #define NS_HTTP_VERSION_1_1     11
 
-typedef PRUint8 nsHttpVersion;
+typedef uint8_t nsHttpVersion;
 
 //-----------------------------------------------------------------------------
 // http connection capabilities
@@ -93,10 +93,7 @@ typedef PRUint8 nsHttpVersion;
 // a transaction with this caps flag keeps timing information
 #define NS_HTTP_TIMING_ENABLED       (1<<5)
 
-// a transaction with this caps flag will not only not use an existing
-// persistent connection but it will close outstanding ones to the same
-// host. Used by a forced reload to reset the connection states.
-#define NS_HTTP_CLEAR_KEEPALIVES     (1<<6)
+// (1<<6) is unused
 
 // Disallow the use of the SPDY protocol. This is meant for the contexts
 // such as HTTP upgrade which are nonsensical for SPDY, it is not the
@@ -171,11 +168,11 @@ struct nsHttp
     // TODO(darin): Replace this with something generic.
     //
     static bool ParseInt64(const char *input, const char **next,
-                             PRInt64 *result);
+                             int64_t *result);
 
     // Variant on ParseInt64 that expects the input string to contain nothing
     // more than the value being parsed.
-    static inline bool ParseInt64(const char *input, PRInt64 *result) {
+    static inline bool ParseInt64(const char *input, int64_t *result) {
         const char *next;
         return ParseInt64(input, &next, result) && *next == '\0';
     }
@@ -195,10 +192,10 @@ struct nsHttp
 // utilities...
 //-----------------------------------------------------------------------------
 
-static inline PRUint32
+static inline uint32_t
 PRTimeToSeconds(PRTime t_usec)
 {
-    return PRUint32( t_usec / PR_USEC_PER_SEC );
+    return uint32_t( t_usec / PR_USEC_PER_SEC );
 }
 
 #define NowInSeconds() PRTimeToSeconds(PR_Now())

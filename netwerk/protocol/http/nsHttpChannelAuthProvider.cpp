@@ -16,10 +16,6 @@
 #include "nsAuthInformationHolder.h"
 #include "nsIStringBundle.h"
 #include "nsIPrompt.h"
-#include "nsIAuthModule.h"
-#include "nsIDNSService.h"
-#include "nsNetCID.h"
-#include "nsIDNSRecord.h"
 
 nsHttpChannelAuthProvider::nsHttpChannelAuthProvider()
     : mAuthChannel(nullptr)
@@ -29,7 +25,6 @@ nsHttpChannelAuthProvider::nsHttpChannelAuthProvider()
     , mTriedProxyAuth(false)
     , mTriedHostAuth(false)
     , mSuppressDefensiveAuth(false)
-    , mResolvedHost(0)
 {
     // grab a reference to the handler to ensure that it doesn't go away.
     nsHttpHandler *handler = gHttpHandler;
@@ -72,7 +67,7 @@ nsHttpChannelAuthProvider::Init(nsIHttpAuthenticableChannel *channel)
 }
 
 NS_IMETHODIMP
-nsHttpChannelAuthProvider::ProcessAuthentication(PRUint32 httpStatus,
+nsHttpChannelAuthProvider::ProcessAuthentication(uint32_t httpStatus,
                                                  bool     SSLConnectFailed)
 {
     LOG(("nsHttpChannelAuthProvider::ProcessAuthentication "
@@ -80,9 +75,6 @@ nsHttpChannelAuthProvider::ProcessAuthentication(PRUint32 httpStatus,
          this, mAuthChannel, httpStatus, SSLConnectFailed));
 
     NS_ASSERTION(mAuthChannel, "Channel not initialized");
-    
-    mCanonicalizedHost.Truncate();
-    mResolvedHost = 0;
 
     nsCOMPtr<nsIProxyInfo> proxyInfo;
     nsresult rv = mAuthChannel->GetProxyInfo(getter_AddRefs(proxyInfo));
@@ -92,7 +84,7 @@ nsHttpChannelAuthProvider::ProcessAuthentication(PRUint32 httpStatus,
         if (!mProxyInfo) return NS_ERROR_NO_INTERFACE;
     }
 
-    PRUint32 loadFlags;
+    uint32_t loadFlags;
     rv = mAuthChannel->GetLoadFlags(&loadFlags);
     if (NS_FAILED(rv)) return rv;
 
@@ -112,7 +104,7 @@ nsHttpChannelAuthProvider::ProcessAuthentication(PRUint32 httpStatus,
 
     if (mProxyAuth) {
         // only allow a proxy challenge if we have a proxy server configured.
-        // otherwise, we could inadvertantly expose the user's proxy
+        // otherwise, we could inadvertently expose the user's proxy
         // credentials to an origin server.  We could attempt to proceed as
         // if we had received a 401 from the server, but why risk flirting
         // with trouble?  IE similarly rejects 407s when a proxy server is
@@ -166,7 +158,7 @@ nsHttpChannelAuthProvider::AddAuthorizationHeaders()
         if (!mProxyInfo) return NS_ERROR_NO_INTERFACE;
     }
 
-    PRUint32 loadFlags;
+    uint32_t loadFlags;
     rv = mAuthChannel->GetLoadFlags(&loadFlags);
     if (NS_FAILED(rv)) return rv;
 
@@ -232,10 +224,6 @@ nsHttpChannelAuthProvider::Cancel(nsresult status)
         mAsyncPromptAuthCancelable->Cancel(status);
         mAsyncPromptAuthCancelable = nullptr;
     }
-    if (mDNSQuery) {
-        mDNSQuery->Cancel(status);
-        mDNSQuery = nullptr;
-    }
     return NS_OK;
 }
 
@@ -247,10 +235,6 @@ nsHttpChannelAuthProvider::Disconnect(nsresult status)
     if (mAsyncPromptAuthCancelable) {
         mAsyncPromptAuthCancelable->Cancel(status);
         mAsyncPromptAuthCancelable = nullptr;
-    }
-    if (mDNSQuery) {
-        mDNSQuery->Cancel(status);
-        mDNSQuery = nullptr;
     }
 
     NS_IF_RELEASE(mProxyAuthContinuationState);
@@ -277,7 +261,7 @@ ParseUserDomain(PRUnichar *buf,
 // helper function for setting identity from raw user:pass
 static void
 SetIdent(nsHttpAuthIdentity &ident,
-         PRUint32 authFlags,
+         uint32_t authFlags,
          PRUnichar *userBuf,
          PRUnichar *passBuf)
 {
@@ -298,7 +282,7 @@ GetAuthPrompt(nsIInterfaceRequestor *ifreq, bool proxyAuth,
     if (!ifreq)
         return;
 
-    PRUint32 promptReason;
+    uint32_t promptReason;
     if (proxyAuth)
         promptReason = nsIAuthPromptProvider::PROMPT_PROXY;
     else
@@ -319,7 +303,7 @@ nsHttpChannelAuthProvider::GenCredsAndSetEntry(nsIHttpAuthenticator *auth,
                                                bool                  proxyAuth,
                                                const char           *scheme,
                                                const char           *host,
-                                               PRInt32               port,
+                                               int32_t               port,
                                                const char           *directory,
                                                const char           *realm,
                                                const char           *challenge,
@@ -328,7 +312,7 @@ nsHttpChannelAuthProvider::GenCredsAndSetEntry(nsIHttpAuthenticator *auth,
                                                char                    **result)
 {
     nsresult rv;
-    PRUint32 authFlags;
+    uint32_t authFlags;
 
     rv = auth->GetAuthFlags(&authFlags);
     if (NS_FAILED(rv)) return rv;
@@ -346,7 +330,7 @@ nsHttpChannelAuthProvider::GenCredsAndSetEntry(nsIHttpAuthenticator *auth,
         continuationState = &mAuthContinuationState;
     }
 
-    PRUint32 generateFlags;
+    uint32_t generateFlags;
     rv = auth->GenerateCredentials(mAuthChannel,
                                    challenge,
                                    proxyAuth,
@@ -422,7 +406,7 @@ nsHttpChannelAuthProvider::PrepareForAuthentication(bool proxyAuth)
     if (NS_FAILED(rv))
         return rv;
 
-    PRUint32 precedingAuthFlags;
+    uint32_t precedingAuthFlags;
     rv = precedingAuth->GetAuthFlags(&precedingAuthFlags);
     if (NS_FAILED(rv))
         return rv;
@@ -440,58 +424,6 @@ nsHttpChannelAuthProvider::PrepareForAuthentication(bool proxyAuth)
     }
 
     return NS_OK;
-}
-
-bool
-nsHttpChannelAuthProvider::AuthModuleRequiresCanonicalName(nsISupports *state)
-{
-    if (mResolvedHost || !state)
-        return false;
-
-    nsCOMPtr<nsIAuthModule> module = do_QueryInterface(state);
-    if (!module)
-        return false;
-
-    PRUint32 flags;
-    if (NS_FAILED(module->GetModuleProperties(&flags)))
-        return false;
-
-    if (!(flags & nsIAuthModule::CANONICAL_NAME_REQUIRED))
-        return false;
-    
-    LOG(("nsHttpChannelAuthProvider::AuthModuleRequiresCanoncialName "
-         "this=%p\n", this));
-    return true;
-}
-
-nsresult
-nsHttpChannelAuthProvider::ResolveHost()
-{
-    mResolvedHost = 1;
-
-    nsresult rv;
-    static NS_DEFINE_CID(kDNSServiceCID, NS_DNSSERVICE_CID);
-        nsCOMPtr<nsIDNSService> dns = do_GetService(kDNSServiceCID, &rv);
-    if (NS_FAILED(rv))
-        return rv;
-
-    nsCOMPtr<nsIURI> uri;
-    rv = mAuthChannel->GetURI(getter_AddRefs(uri));
-    if (NS_FAILED(rv))
-        return rv;
-    nsCAutoString host;
-    rv = uri->GetAsciiHost(host);
-    if (NS_FAILED(rv))
-        return rv;
-
-    LOG(("nsHttpChannelAuthProvider::ResolveHost() this=%p "
-         "looking up canoncial of %s\n", this, host.get()));
-    nsRefPtr<DNSCallback> dnsCallback = new DNSCallback(this);
-    rv = dns->AsyncResolve(host,
-                           nsIDNSService::RESOLVE_CANONICAL_NAME,
-                           dnsCallback, NS_GetCurrentThread(),
-                           getter_AddRefs(mDNSQuery));
-    return rv;
 }
 
 nsresult
@@ -596,7 +528,7 @@ nsresult
 nsHttpChannelAuthProvider::GetAuthorizationMembers(bool                 proxyAuth,
                                                    nsCSubstring&        scheme,
                                                    const char*&         host,
-                                                   PRInt32&             port,
+                                                   int32_t&             port,
                                                    nsCSubstring&        path,
                                                    nsHttpAuthIdentity*& ident,
                                                    nsISupports**&       continuationState)
@@ -644,7 +576,7 @@ nsHttpChannelAuthProvider::GetCredentialsForChallenge(const char *challenge,
     // this getter never fails
     nsHttpAuthCache *authCache = gHttpHandler->AuthCache();
 
-    PRUint32 authFlags;
+    uint32_t authFlags;
     nsresult rv = auth->GetAuthFlags(&authFlags);
     if (NS_FAILED(rv)) return rv;
 
@@ -666,7 +598,7 @@ nsHttpChannelAuthProvider::GetCredentialsForChallenge(const char *challenge,
     // we're authenticating against a proxy
     // or a webserver
     const char *host;
-    PRInt32 port;
+    int32_t port;
     nsHttpAuthIdentity *ident;
     nsCAutoString path, scheme;
     bool identFromURI = false;
@@ -752,7 +684,7 @@ nsHttpChannelAuthProvider::GetCredentialsForChallenge(const char *challenge,
         }
 
         if (!entry && ident->IsEmpty()) {
-            PRUint32 level = nsIAuthPrompt2::LEVEL_NONE;
+            uint32_t level = nsIAuthPrompt2::LEVEL_NONE;
             if (mUsingSSL)
                 level = nsIAuthPrompt2::LEVEL_SECURE;
             else if (authFlags & nsIHttpAuthenticator::IDENTITY_ENCRYPTED)
@@ -780,13 +712,6 @@ nsHttpChannelAuthProvider::GetCredentialsForChallenge(const char *challenge,
             // load the page that accompanies the HTTP auth challenge.
             return NS_ERROR_ABORT;
         }
-    }
-
-    if (AuthModuleRequiresCanonicalName(*continuationState)) {
-        nsresult rv = ResolveHost();
-        if (NS_SUCCEEDED(rv))
-            return NS_ERROR_IN_PROGRESS;
-        return rv;
     }
 
     //
@@ -841,7 +766,7 @@ nsHttpChannelAuthProvider::GetAuthenticator(const char            *challenge,
 }
 
 void
-nsHttpChannelAuthProvider::GetIdentityFromURI(PRUint32            authFlags,
+nsHttpChannelAuthProvider::GetIdentityFromURI(uint32_t            authFlags,
                                               nsHttpAuthIdentity &ident)
 {
     LOG(("nsHttpChannelAuthProvider::GetIdentityFromURI [this=%p channel=%p]\n",
@@ -912,27 +837,27 @@ nsHttpChannelAuthProvider::ParseRealm(const char *challenge,
 
 class nsHTTPAuthInformation : public nsAuthInformationHolder {
 public:
-    nsHTTPAuthInformation(PRUint32 aFlags, const nsString& aRealm,
+    nsHTTPAuthInformation(uint32_t aFlags, const nsString& aRealm,
                           const nsCString& aAuthType)
         : nsAuthInformationHolder(aFlags, aRealm, aAuthType) {}
 
-    void SetToHttpAuthIdentity(PRUint32 authFlags,
+    void SetToHttpAuthIdentity(uint32_t authFlags,
                                nsHttpAuthIdentity& identity);
 };
 
 void
-nsHTTPAuthInformation::SetToHttpAuthIdentity(PRUint32 authFlags,
+nsHTTPAuthInformation::SetToHttpAuthIdentity(uint32_t authFlags,
                                              nsHttpAuthIdentity& identity)
 {
     identity.Set(Domain().get(), User().get(), Password().get());
 }
 
 nsresult
-nsHttpChannelAuthProvider::PromptForIdentity(PRUint32            level,
+nsHttpChannelAuthProvider::PromptForIdentity(uint32_t            level,
                                              bool                proxyAuth,
                                              const char         *realm,
                                              const char         *authType,
-                                             PRUint32            authFlags,
+                                             uint32_t            authFlags,
                                              nsHttpAuthIdentity &ident)
 {
     LOG(("nsHttpChannelAuthProvider::PromptForIdentity [this=%p channel=%p]\n",
@@ -962,7 +887,7 @@ nsHttpChannelAuthProvider::PromptForIdentity(PRUint32            level,
     NS_ConvertASCIItoUTF16 realmU(realm);
 
     // prompt the user...
-    PRUint32 promptFlags = 0;
+    uint32_t promptFlags = 0;
     if (proxyAuth)
     {
         promptFlags |= nsIAuthInformation::AUTH_PROXY;
@@ -1031,7 +956,7 @@ NS_IMETHODIMP nsHttpChannelAuthProvider::OnAuthAvailable(nsISupports *aContext,
     nsresult rv;
 
     const char *host;
-    PRInt32 port;
+    int32_t port;
     nsHttpAuthIdentity *ident;
     nsCAutoString path, scheme;
     nsISupports **continuationState;
@@ -1054,18 +979,9 @@ NS_IMETHODIMP nsHttpChannelAuthProvider::OnAuthAvailable(nsISupports *aContext,
 
     nsAuthInformationHolder* holder =
             static_cast<nsAuthInformationHolder*>(aAuthInfo);
-    if (holder) {
-        ident->Set(holder->Domain().get(),
-                   holder->User().get(),
-                   holder->Password().get());
-    }
-
-    if (AuthModuleRequiresCanonicalName(*continuationState)) {
-        rv = ResolveHost();
-        if (NS_FAILED(rv))
-            OnAuthCancelled(aContext, true);
-        return NS_OK;
-    }
+    ident->Set(holder->Domain().get(),
+               holder->User().get(),
+               holder->Password().get());
 
     nsCAutoString unused;
     nsCOMPtr<nsIHttpAuthenticator> auth;
@@ -1164,7 +1080,7 @@ nsHttpChannelAuthProvider::ConfirmAuth(const nsString &bundleKey,
     //   2) we're not a toplevel channel
     //   3) the userpass length is less than the "phishy" threshold
 
-    PRUint32 loadFlags;
+    uint32_t loadFlags;
     nsresult rv = mAuthChannel->GetLoadFlags(&loadFlags);
     if (NS_FAILED(rv))
         return true;
@@ -1232,7 +1148,7 @@ nsHttpChannelAuthProvider::ConfirmAuth(const nsString &bundleKey,
 
     bool confirmed;
     if (doYesNoPrompt) {
-        PRInt32 choice;
+        int32_t choice;
         // The actual value is irrelevant but we shouldn't be handing out
         // malformed JSBools to XPConnect.
         bool checkState = false;
@@ -1260,7 +1176,7 @@ nsHttpChannelAuthProvider::SetAuthorizationHeader(nsHttpAuthCache    *authCache,
                                                   nsHttpAtom          header,
                                                   const char         *scheme,
                                                   const char         *host,
-                                                  PRInt32             port,
+                                                  int32_t             port,
                                                   const char         *path,
                                                   nsHttpAuthIdentity &ident)
 {
@@ -1357,54 +1273,5 @@ nsHttpChannelAuthProvider::GetCurrentPath(nsACString &path)
     return rv;
 }
 
-nsresult
-nsHttpChannelAuthProvider::GetAsciiHostForAuth(nsACString &host)
-{
-    if (!mCanonicalizedHost.IsEmpty()) {
-        LOG(("nsHttpChannelAuthProvider::GetAsciiHostForAuth"
-             " this=%p host is %s\n", this, mCanonicalizedHost.get()));
-        host = mCanonicalizedHost;
-        return NS_OK;
-    }
-    
-    // fallback
-    nsresult rv;
-    nsCOMPtr<nsIURI> uri;
-    rv = mAuthChannel->GetURI(getter_AddRefs(uri));
-    if (NS_FAILED(rv))
-        return rv;
-    return uri->GetAsciiHost(host);
-}
-
-NS_IMETHODIMP
-nsHttpChannelAuthProvider::DNSCallback::OnLookupComplete(nsICancelable *request,
-                                                         nsIDNSRecord  *record,
-                                                         nsresult       rv)
-{
-    nsCString cname;
-    mAuthProvider->SetDNSQuery(nullptr);
-
-    LOG(("nsHttpChannelAuthProvider::OnLookupComplete this=%p "
-         "rv=%X\n", mAuthProvider.get(), rv));
-
-    if (NS_SUCCEEDED(rv))
-        rv = record->GetCanonicalName(cname);
-
-    if (NS_SUCCEEDED(rv)) {
-        LOG(("nsHttpChannelAuthProvider::OnLookupComplete this=%p "
-             "resolved to %s\n", mAuthProvider.get(), cname.get()));
-        mAuthProvider->SetCanonicalizedHost(cname);
-        mAuthProvider->OnAuthAvailable(nullptr, nullptr);
-    }
-    else {
-        LOG(("nsHttpChannelAuthProvider::OnLookupComplete this=%p "
-             "GetCanonicalName failed\n", mAuthProvider.get()));
-        mAuthProvider->OnAuthCancelled(nullptr, false);
-    }
-    return NS_OK;
-}
-
 NS_IMPL_ISUPPORTS3(nsHttpChannelAuthProvider, nsICancelable,
                    nsIHttpChannelAuthProvider, nsIAuthPromptCallback)
-NS_IMPL_THREADSAFE_ISUPPORTS1(nsHttpChannelAuthProvider::DNSCallback,
-                              nsIDNSListener)

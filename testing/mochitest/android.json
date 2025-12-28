@@ -83,6 +83,7 @@
  "content/html/content/test/test_formSubmission.html": "TIMED_OUT",
  "content/html/content/test/test_formSubmission2.html": "",
  "content/html/content/test/test_fullscreen-api.html": "TIMED_OUT",
+ "content/html/content/test/test_iframe_sandbox_plugins.html": "",
  "content/html/content/test/test_object_plugin_nav.html": "TIMED_OUT",
  "content/html/document/test/test_bug369370.html": "",
  "content/html/document/test/test_bug391777.html": "",
@@ -300,6 +301,7 @@
  "toolkit/components/prompts/test/test_modal_prompts.html": "TIMED_OUT",
  "toolkit/components/prompts/test/test_modal_select.html": "TIMED_OUT",
  "toolkit/components/satchel/test/test_bug_511615.html": "",
+ "toolkit/components/satchel/test/test_bug_787624.html": "",
  "toolkit/components/satchel/test/test_form_autocomplete.html": "TIMED_OUT",
  "toolkit/components/satchel/test/test_form_autocomplete_with_list.html": "",
  "toolkit/components/satchel/test/test_form_submission.html": "",
@@ -310,6 +312,7 @@
  "toolkit/content/tests/widgets/test_menubar.xul": "W/SharedBufferStack(21799): waitForCondition(LockCondition) timed out (identity=34, status=0). CPU may be pegged. trying again",
  "toolkit/content/tests/widgets/test_videocontrols.html": "TIMED_OUT",
  "uriloader/exthandler/tests/mochitest/test_handlerApps.xhtml": "",
+ "widget/tests/test_bug760802.html": "",
  "dom/tests/mochitest/ajax/offline": "SLOW_DIRECTORY",
  "layout/base/tests": "SLOW_DIRECTORY"
  }

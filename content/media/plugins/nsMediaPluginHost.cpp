@@ -3,6 +3,7 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+#include "mozilla/Preferences.h"
 #include "mozilla/TimeStamp.h"
 #include "nsTimeRanges.h"
 #include "MediaResource.h"
@@ -12,6 +13,7 @@
 #include "nsISeekableStream.h"
 #include "pratom.h"
 #include "nsMediaPluginReader.h"
+#include "nsIGfxInfo.h"
 
 #include "MPAPI.h"
 
@@ -54,15 +56,61 @@ static void SetPlaybackReadMode(Decoder *aDecoder)
   GetResource(aDecoder)->SetReadMode(nsMediaCacheStream::MODE_PLAYBACK);
 }
 
+class GetIntPrefEvent : public nsRunnable {
+public:
+  GetIntPrefEvent(const char* aPref, int32_t* aResult)
+    : mPref(aPref), mResult(aResult) {}
+  NS_IMETHOD Run() {
+    return Preferences::GetInt(mPref, mResult);
+  }
+private:
+  const char* mPref;
+  int32_t*    mResult;
+};
+
+static bool GetIntPref(const char* aPref, int32_t* aResult)
+{
+  // GetIntPref() is called on the decoder thread, but the Preferences API
+  // can only be called on the main thread. Post a runnable and wait.
+  NS_ENSURE_ARG_POINTER(aPref);
+  NS_ENSURE_ARG_POINTER(aResult);
+  nsCOMPtr<GetIntPrefEvent> event = new GetIntPrefEvent(aPref, aResult);
+  return NS_SUCCEEDED(NS_DispatchToMainThread(event, NS_DISPATCH_SYNC));
+}
+
 static PluginHost sPluginHost = {
   Read,
   GetLength,
   SetMetaDataReadMode,
-  SetPlaybackReadMode
+  SetPlaybackReadMode,
+  GetIntPref
 };
 
 void nsMediaPluginHost::TryLoad(const char *name)
 {
+  bool forceEnabled =
+      Preferences::GetBool("stagefright.force-enabled", false);
+  bool disabled =
+      Preferences::GetBool("stagefright.disabled", false);
+
+  if (disabled) {
+    NS_WARNING("XXX stagefright disabled\n");
+    return;
+  }
+
+  if (!forceEnabled) {
+    nsCOMPtr<nsIGfxInfo> gfxInfo = do_GetService("@mozilla.org/gfx/info;1");
+    if (gfxInfo) {
+      int32_t status;
+      if (NS_SUCCEEDED(gfxInfo->GetFeatureStatus(nsIGfxInfo::FEATURE_STAGEFRIGHT, &status))) {
+        if (status != nsIGfxInfo::FEATURE_NO_INFO) {
+          NS_WARNING("XXX stagefright blacklisted\n");
+          return;
+        }
+      }
+    }
+  }
+
   PRLibrary *lib = PR_LoadLibrary(name);
   if (lib) {
     Manifest *manifest = static_cast<Manifest *>(PR_FindSymbol(lib, "MPAPI_MANIFEST"));

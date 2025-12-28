@@ -31,35 +31,55 @@ using namespace js::types;
 typedef ParallelArrayObject::IndexVector IndexVector;
 typedef ParallelArrayObject::IndexInfo IndexInfo;
 
+static bool
+ReportBadArg(JSContext *cx, const char *s = "")
+{
+    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_BAD_ARG, s);
+    return false;
+}
+
 bool
-ParallelArrayObject::IndexInfo::isInitialized()
+ParallelArrayObject::IndexInfo::isInitialized() const
 {
     return (dimensions.length() > 0 &&
             indices.capacity() >= dimensions.length() &&
             partialProducts.length() == dimensions.length());
 }
 
-static inline JSObject *
-NewDenseArrayWithType(JSContext *cx, uint32_t length, HandleObject source = NullPtr())
+static inline bool
+OpenDelimiters(const IndexInfo &iv, StringBuffer &sb)
 {
-    RootedObject buffer(cx);
-    if (source)
-        buffer = NewDenseCopiedArray(cx, length, source->getDenseArrayElements());
-    else
-        buffer = NewDenseAllocatedArray(cx, length);
+    JS_ASSERT(iv.isInitialized());
 
-    if (!buffer)
-        return NULL;
+    uint32_t d = iv.dimensions.length() - 1;
+    do {
+        if (iv.indices[d] != 0)
+            break;
+        if (!sb.append('<'))
+            return false;
+    } while (d-- > 0);
 
-    if (!source)
-        buffer->ensureDenseArrayInitializedLength(cx, length, 0);
+    return true;
+}
 
-    RootedTypeObject newtype(cx, GetTypeCallerInitObject(cx, JSProto_Array));
-    if (!newtype)
-        return NULL;
-    buffer->setType(newtype);
+static inline bool
+CloseDelimiters(const IndexInfo &iv, StringBuffer &sb)
+{
+    JS_ASSERT(iv.isInitialized());
 
-    return *buffer.address();
+    uint32_t d = iv.dimensions.length() - 1;
+    do {
+        if (iv.indices[d] != iv.dimensions[d] - 1) {
+            if (!sb.append(','))
+                return false;
+            break;
+        }
+
+        if (!sb.append('>'))
+            return false;
+    } while (d-- > 0);
+
+    return true;
 }
 
 // Check if obj is a parallel array, and if so, cast to pa and initialize
@@ -77,7 +97,7 @@ MaybeGetParallelArrayObjectAndLength(JSContext *cx, HandleObject obj,
         if (!pa->isOneDimensional() && !iv->initialize(cx, pa, 1))
             return false;
         *length = pa->outermostDimension();
-    } else if (!js_GetLengthProperty(cx, obj, length)) {
+    } else if (!GetLengthProperty(cx, obj, length)) {
         return false;
     }
 
@@ -95,23 +115,19 @@ static bool
 GetElementFromArrayLikeObject(JSContext *cx, HandleObject obj, HandleParallelArrayObject pa,
                               IndexInfo &iv, uint32_t i, MutableHandleValue vp)
 {
-    // Are we indexing a parallel array object?
-    if (pa) {
-        // If the array is one dimensional, we can skip using the IndexInfo.
-        if (pa->isOneDimensional() && pa->getElementFromOnlyDimension(cx, i, vp))
-            return true;
+    // Fast path getting an element from parallel and dense arrays. For dense
+    // arrays, we only do this if the prototype doesn't have indexed
+    // properties. In this case holes = undefined.
+    if (pa && pa->getParallelArrayElement(cx, i, &iv, vp))
+        return true;
 
-        JS_ASSERT(iv.isInitialized());
-        JS_ASSERT(iv.indices.length() == 1);
-        iv.indices[0] = i;
-        if (pa->getParallelArrayElement(cx, iv, vp))
-            return true;
-    }
-
-    if (obj->isDenseArray() && i < obj->getDenseArrayInitializedLength()) {
+    if (obj->isDenseArray() && i < obj->getDenseArrayInitializedLength() &&
+        !js_PrototypeHasIndexedProperties(cx, obj))
+    {
         vp.set(obj->getDenseArrayElement(i));
-        if (!vp.isMagic(JS_ARRAY_HOLE))
-            return true;
+        if (vp.isMagic(JS_ARRAY_HOLE))
+            vp.setUndefined();
+        return true;
     }
 
     if (obj->isArguments()) {
@@ -119,13 +135,97 @@ GetElementFromArrayLikeObject(JSContext *cx, HandleObject obj, HandleParallelArr
             return true;
     }
 
-    bool present;
-    if (!obj->getElementIfPresent(cx, obj, i, vp, &present))
-        return false;
-    if (!present)
-        vp.setUndefined();
+    // Slow path everything else: objects with indexed properties on the
+    // prototype, non-parallel and dense arrays.
+    return JSObject::getElement(cx, obj, obj, i, vp);
+}
 
+static inline bool
+SetArrayNewType(JSContext *cx, HandleObject obj)
+{
+    RootedTypeObject newtype(cx, GetTypeCallerInitObject(cx, JSProto_Array));
+    if (!newtype)
+        return false;
+    obj->setType(newtype);
     return true;
+}
+
+static JSObject *
+NewDenseCopiedArrayWithType(JSContext *cx, uint32_t length, HandleObject source)
+{
+    JS_ASSERT(source);
+
+    RootedObject buffer(cx, NewDenseAllocatedArray(cx, length));
+    if (!buffer)
+        return NULL;
+    JS_ASSERT(buffer->getDenseArrayCapacity() >= length);
+    buffer->setDenseArrayInitializedLength(length);
+
+    uint32_t srclen;
+    uint32_t copyUpTo;
+
+    if (source->isDenseArray() && !js_PrototypeHasIndexedProperties(cx, source)) {
+        // Optimize for the common case: if we have a dense array source, copy
+        // whatever we can, truncating to length. This path doesn't trigger
+        // GC, so we don't need to initialize all the array's slots before
+        // copying.
+        const Value *srcvp = source->getDenseArrayElements();
+
+        srclen = source->getDenseArrayInitializedLength();
+        copyUpTo = Min(length, srclen);
+
+        // Convert any existing holes into undefined.
+        Value elem;
+        for (uint32_t i = 0; i < copyUpTo; i++) {
+            elem = srcvp[i].isMagic(JS_ARRAY_HOLE) ? UndefinedValue() : srcvp[i];
+            buffer->initDenseArrayElementWithType(cx, i, elem);
+        }
+
+        // Fill the rest with undefineds.
+        for (uint32_t i = copyUpTo; i < length; i++)
+            buffer->initDenseArrayElementWithType(cx, i, UndefinedValue());
+    } else {
+        // This path might GC. The GC expects an object's slots to be
+        // initialized, so we have to make sure all the array's slots are
+        // initialized.
+        for (uint32_t i = 0; i < length; i++)
+            buffer->initDenseArrayElementWithType(cx, i, UndefinedValue());
+
+        IndexInfo siv(cx);
+        RootedParallelArrayObject sourcePA(cx);
+
+        if (!MaybeGetParallelArrayObjectAndLength(cx, source, &sourcePA, &siv, &srclen))
+            return NULL;
+        copyUpTo = Min(length, srclen);
+
+        // Copy elements pointwise.
+        RootedValue elem(cx);
+        for (uint32_t i = 0; i < copyUpTo; i++) {
+            if (!GetElementFromArrayLikeObject(cx, source, sourcePA, siv, i, &elem))
+                return NULL;
+            buffer->setDenseArrayElementWithType(cx, i, elem);
+        }
+    }
+
+    if (!SetArrayNewType(cx, buffer))
+        return NULL;
+
+    return *buffer.address();
+}
+
+static inline JSObject *
+NewDenseArrayWithType(JSContext *cx, uint32_t length)
+{
+    RootedObject buffer(cx, NewDenseAllocatedArray(cx, length));
+    if (!buffer)
+        return NULL;
+
+    buffer->ensureDenseArrayInitializedLength(cx, length, 0);
+
+    if (!SetArrayNewType(cx, buffer))
+        return NULL;
+
+    return *buffer.address();
 }
 
 // Copy an array like object obj into an IndexVector, indices, using
@@ -153,6 +253,13 @@ ArrayLikeToIndexVector(JSContext *cx, HandleObject obj, IndexVector &indices)
     }
 
     return true;
+}
+
+static inline bool
+IdIsInBoundsIndex(JSContext *cx, HandleObject obj, HandleId id)
+{
+    uint32_t i;
+    return js_IdIsIndex(id, &i) && i < ParallelArrayObject::as(obj)->outermostDimension();
 }
 
 template <bool impl(JSContext *, CallArgs)>
@@ -255,12 +362,11 @@ ParallelArrayObject::SequentialMode::build(JSContext *cx, IndexInfo &iv,
     if (!cx->stack.pushInvokeArgs(cx, iv.dimensions.length(), &args))
         return ExecutionFailed;
 
-    for (uint32_t i = 0; i < length; i++) {
+    for (uint32_t i = 0; i < length; i++, iv.bump()) {
         args.setCallee(ObjectValue(*elementalFun));
         args.setThis(UndefinedValue());
 
         // Compute and set indices.
-        iv.fromScalar(i);
         for (size_t j = 0; j < iv.indices.length(); j++)
             args[j].setNumber(iv.indices[j]);
 
@@ -296,14 +402,8 @@ ParallelArrayObject::SequentialMode::map(JSContext *cx, HandleParallelArrayObjec
         args.setCallee(ObjectValue(*elementalFun));
         args.setThis(UndefinedValue());
 
-        if (source->isOneDimensional()) {
-            if (!source->getElementFromOnlyDimension(cx, i, &elem))
-                return ExecutionFailed;
-        } else {
-            iv.indices[0] = i;
-            if (!source->getParallelArrayElement(cx, iv, &elem))
-                return ExecutionFailed;
-        }
+        if (!source->getParallelArrayElement(cx, i, &iv, &elem))
+            return ExecutionFailed;
 
         // The arguments are in eic(h) order.
         args[0] = elem;
@@ -338,16 +438,11 @@ ParallelArrayObject::SequentialMode::reduce(JSContext *cx, HandleParallelArrayOb
     RootedValue acc(cx);
     IndexInfo iv(cx);
 
-    if (source->isOneDimensional()) {
-        if (!source->getElementFromOnlyDimension(cx, 0, &acc))
-            return ExecutionFailed;
-    } else {
-        if (!iv.initialize(cx, source, 1))
-            return ExecutionFailed;
-        iv.indices[0] = 0;
-        if (!source->getParallelArrayElement(cx, iv, &acc))
-            return ExecutionFailed;
-    }
+    if (!source->isOneDimensional() && !iv.initialize(cx, source, 1))
+        return ExecutionFailed;
+
+    if (!source->getParallelArrayElement(cx, 0, &iv, &acc))
+        return ExecutionFailed;
 
     if (buffer)
         buffer->setDenseArrayElementWithType(cx, 0, acc);
@@ -361,14 +456,8 @@ ParallelArrayObject::SequentialMode::reduce(JSContext *cx, HandleParallelArrayOb
         args.setCallee(ObjectValue(*elementalFun));
         args.setThis(UndefinedValue());
 
-        if (source->isOneDimensional()) {
-            if (!source->getElementFromOnlyDimension(cx, i, &elem))
-                return ExecutionFailed;
-        } else {
-            iv.indices[0] = i;
-            if (!source->getParallelArrayElement(cx, iv, &elem))
-                return ExecutionFailed;
-        }
+        if (!source->getParallelArrayElement(cx, i, &iv, &elem))
+            return ExecutionFailed;
 
         // Set the two arguments to the elemental function.
         args[0] = acc;
@@ -431,14 +520,8 @@ ParallelArrayObject::SequentialMode::scatter(JSContext *cx, HandleParallelArrayO
             return ExecutionFailed;
         }
 
-        if (source->isOneDimensional()) {
-            if (!source->getElementFromOnlyDimension(cx, i, &elem))
-                return ExecutionFailed;
-        } else {
-            iv.indices[0] = i;
-            if (!source->getParallelArrayElement(cx, iv, &elem))
-                return ExecutionFailed;
-        }
+        if (!source->getParallelArrayElement(cx, i, &iv, &elem))
+            return ExecutionFailed;
 
         targetElem = buffer->getDenseArrayElement(targetIndex);
 
@@ -470,7 +553,7 @@ ParallelArrayObject::SequentialMode::scatter(JSContext *cx, HandleParallelArrayO
         buffer->setDenseArrayElementWithType(cx, targetIndex, elem);
     }
 
-    // Fill holes.
+    // Fill holes with the default value.
     for (uint32_t i = 0; i < length; i++) {
         if (buffer->getDenseArrayElement(i).isMagic(JS_ARRAY_HOLE))
             buffer->setDenseArrayElementWithType(cx, i, defaultValue);
@@ -510,14 +593,8 @@ ParallelArrayObject::SequentialMode::filter(JSContext *cx, HandleParallelArrayOb
         if (!ToBoolean(felem))
             continue;
 
-        if (source->isOneDimensional()) {
-            if (!source->getElementFromOnlyDimension(cx, i, &elem))
-                return ExecutionFailed;
-        } else {
-            iv.indices[0] = i;
-            if (!source->getParallelArrayElement(cx, iv, &elem))
-                return ExecutionFailed;
-        }
+        if (!source->getParallelArrayElement(cx, i, &iv, &elem))
+            return ExecutionFailed;
 
         // Set the element on the buffer. If we couldn't stay dense, fail.
         JSObject::EnsureDenseResult result = JSObject::ED_SPARSE;
@@ -653,56 +730,51 @@ ParallelArrayObject::ExecutionStatusToString(ExecutionStatus ss)
 bool
 ParallelArrayObject::DebugOptions::init(JSContext *cx, const Value &v)
 {
-    if (!v.isObject())
+    RootedObject obj(cx, NonNullObject(cx, v));
+    if (!obj)
         return false;
 
-    RootedObject obj(cx, &v.toObject());
     RootedId id(cx);
     RootedValue propv(cx);
     JSString *propStr;
     JSBool match = false;
+    bool ok;
 
     id = AtomToId(Atomize(cx, "mode", strlen("mode")));
-    if (!obj->getGeneric(cx, id, &propv))
+    if (!JSObject::getGeneric(cx, obj, obj, id, &propv))
         return false;
 
     propStr = ToString(cx, propv);
-    if (!JS_StringEqualsAscii(cx, propStr, "par", &match))
+    if (!propStr)
         return false;
-    if (match) {
+
+    if ((ok = JS_StringEqualsAscii(cx, propStr, "par", &match)) && match)
         mode = &parallel;
-    } else {
-        if (!JS_StringEqualsAscii(cx, propStr, "seq", &match))
-            return false;
-        if (match)
-            mode = &sequential;
-        else
-            return false;
-    }
+    else if (ok && (ok = JS_StringEqualsAscii(cx, propStr, "seq", &match)) && match)
+        mode = &sequential;
+    else if (ok)
+        return ReportBadArg(cx);
+    else
+        return false;
 
     id = AtomToId(Atomize(cx, "expect", strlen("expect")));
-    if (!obj->getGeneric(cx, id, &propv))
+    if (!JSObject::getGeneric(cx, obj, obj, id, &propv))
         return false;
 
     propStr = ToString(cx, propv);
-    if (!JS_StringEqualsAscii(cx, propStr, "fail", &match))
+    if (!propStr)
         return false;
-    if (match) {
+
+    if ((ok = JS_StringEqualsAscii(cx, propStr, "fail", &match)) && match)
         expect = ExecutionFailed;
-    } else {
-        if (!JS_StringEqualsAscii(cx, propStr, "bail", &match))
-            return false;
-        if (match) {
-            expect = ExecutionCompiled;
-        } else {
-            if (!JS_StringEqualsAscii(cx, propStr, "success", &match))
-                return false;
-            if (match)
-                expect = ExecutionSucceeded;
-            else
-                return false;
-        }
-    }
+    else if (ok && (ok = JS_StringEqualsAscii(cx, propStr, "bail", &match)) && match)
+        expect = ExecutionCompiled;
+    else if (ok && (ok = JS_StringEqualsAscii(cx, propStr, "success", &match)) && match)
+        expect = ExecutionSucceeded;
+    else if (ok)
+        return ReportBadArg(cx);
+    else
+        return false;
 
     return true;
 }
@@ -784,7 +856,7 @@ Class ParallelArrayObject::class_ = {
         getGeneric,
         getProperty,
         getElement,
-        NULL,                // getElementIfPresent
+        getElementIfPresent,
         getSpecial,
         setGeneric,
         setProperty,
@@ -801,10 +873,9 @@ Class ParallelArrayObject::class_ = {
         deleteProperty,
         deleteElement,
         deleteSpecial,
-        enumerate,
+        NULL,                // enumerate
         NULL,                // typeof
         NULL,                // thisObject
-        NULL,                // clear
     }
 };
 
@@ -833,7 +904,7 @@ ParallelArrayObject::initClass(JSContext *cx, JSObject *obj)
     // Define the length and shape properties.
     RootedId lengthId(cx, AtomToId(cx->runtime->atomState.lengthAtom));
     RootedId shapeId(cx, AtomToId(cx->runtime->atomState.shapeAtom));
-    unsigned flags = JSPROP_PERMANENT | JSPROP_READONLY | JSPROP_SHARED | JSPROP_GETTER;
+    unsigned flags = JSPROP_PERMANENT | JSPROP_SHARED | JSPROP_GETTER;
 
     JSObject *scriptedLength = js_NewFunction(cx, NULL, NonGenericMethod<lengthGetter>,
                                               0, 0, global, NULL);
@@ -853,22 +924,6 @@ ParallelArrayObject::initClass(JSContext *cx, JSObject *obj)
     }
 
     return proto;
-}
-
-bool
-ParallelArrayObject::getElementFromOnlyDimension(JSContext *cx, uint32_t index, MutableHandleValue vp)
-{
-    JS_ASSERT(isOneDimensional());
-
-    uint32_t base = bufferOffset();
-    uint32_t end = base + outermostDimension();
-
-    if (base + index >= end)
-        vp.setUndefined();
-    else
-        vp.set(buffer()->getDenseArrayElement(base + index));
-
-    return true;
 }
 
 bool
@@ -903,7 +958,10 @@ ParallelArrayObject::getParallelArrayElement(JSContext *cx, IndexInfo &iv, Mutab
     // copy is not observable by the user.
     uint32_t rowLength = iv.partialProducts[d - 1];
     uint32_t offset = base + iv.toScalar();
-    if (offset + rowLength > end) {
+
+    // Make sure both the start of the extent and the end of the extent are
+    // within bounds, in case one or both are 0.
+    if (offset >= end || offset + rowLength > end) {
         vp.setUndefined();
         return true;
     }
@@ -915,11 +973,41 @@ ParallelArrayObject::getParallelArrayElement(JSContext *cx, IndexInfo &iv, Mutab
 }
 
 bool
+ParallelArrayObject::getParallelArrayElement(JSContext *cx, uint32_t index, IndexInfo *maybeIV,
+                                             MutableHandleValue vp)
+{
+    // If we are one dimensional, we don't need to use IndexInfo.
+    if (isOneDimensional()) {
+        uint32_t base = bufferOffset();
+        uint32_t end = base + outermostDimension();
+
+        if (base + index >= end)
+            vp.setUndefined();
+        else
+            vp.set(buffer()->getDenseArrayElement(base + index));
+
+        return true;
+    }
+
+    // If we're higher dimensional, an initialized IndexInfo must be provided.
+    JS_ASSERT(maybeIV);
+    JS_ASSERT(maybeIV->isInitialized());
+    JS_ASSERT(maybeIV->indices.length() == 1);
+
+    maybeIV->indices[0] = index;
+    return getParallelArrayElement(cx, *maybeIV, vp);
+}
+
+bool
 ParallelArrayObject::getParallelArrayElement(JSContext *cx, uint32_t index, MutableHandleValue vp)
 {
-    IndexInfo iv(cx);
+    if (isOneDimensional())
+        return getParallelArrayElement(cx, index, NULL, vp);
+
     // Manually initialize to avoid re-rooting 'this', as this code could be
-    // called from inside a loop.
+    // called from inside a loop, though you really should hoist out the
+    // IndexInfo if that's the case.
+    IndexInfo iv(cx);
     if (!getDimensions(cx, iv.dimensions) || !iv.initialize(1))
         return false;
     iv.indices[0] = index;
@@ -932,7 +1020,10 @@ ParallelArrayObject::create(JSContext *cx, MutableHandleValue vp)
     IndexVector dims(cx);
     if (!dims.append(0))
         return false;
-    return create(cx, NullPtr(), 0, dims, vp);
+    RootedObject buffer(cx, NewDenseArrayWithType(cx, 0));
+    if (!buffer)
+        return false;
+    return create(cx, buffer, 0, dims, vp);
 }
 
 bool
@@ -948,18 +1039,22 @@ bool
 ParallelArrayObject::create(JSContext *cx, HandleObject buffer, uint32_t offset,
                             const IndexVector &dims, MutableHandleValue vp)
 {
-    JS_ASSERT_IF(buffer, buffer->isDenseArray());
+    JS_ASSERT(buffer->isDenseArray());
 
     RootedObject result(cx, NewBuiltinClassInstance(cx, &class_));
     if (!result)
         return false;
 
     // Propagate element types.
-    if (buffer && cx->typeInferenceEnabled()) {
+    if (cx->typeInferenceEnabled()) {
         AutoEnterTypeInference enter(cx);
-        TypeSet *bufferTypes = buffer->getType(cx)->getProperty(cx, JSID_VOID, false);
-        TypeSet *resultTypes = result->getType(cx)->getProperty(cx, JSID_VOID, true);
-        bufferTypes->addSubset(cx, resultTypes);
+        TypeObject *bufferType = buffer->getType(cx);
+        TypeObject *resultType = result->getType(cx);
+        if (!bufferType->unknownProperties() && !resultType->unknownProperties()) {
+            HeapTypeSet *bufferIndexTypes = bufferType->getProperty(cx, JSID_VOID, false);
+            HeapTypeSet *resultIndexTypes = resultType->getProperty(cx, JSID_VOID, true);
+            bufferIndexTypes->addSubset(cx, resultIndexTypes);
+        }
     }
 
     // Store the dimension vector into a dense array for better GC / layout.
@@ -973,13 +1068,17 @@ ParallelArrayObject::create(JSContext *cx, HandleObject buffer, uint32_t offset,
     result->setSlot(SLOT_DIMENSIONS, ObjectValue(*dimArray));
 
     // Store the buffer and offset.
-    if (buffer) {
-        result->setSlot(SLOT_BUFFER, ObjectValue(*buffer));
-        result->setSlot(SLOT_BUFFER_OFFSET, Int32Value(static_cast<int32_t>(offset)));
-    } else {
-        result->setSlot(SLOT_BUFFER, UndefinedValue());
-        result->setSlot(SLOT_BUFFER_OFFSET, Int32Value(0));
-    }
+    result->setSlot(SLOT_BUFFER, ObjectValue(*buffer));
+    result->setSlot(SLOT_BUFFER_OFFSET, Int32Value(static_cast<int32_t>(offset)));
+
+    // ParallelArray objects are frozen, so mark it as non-extensible here.
+    Shape *empty = EmptyShape::getInitialShape(cx, &class_,
+                                               result->getProto(), result->getParent(),
+                                               result->getAllocKind(),
+                                               BaseShape::NOT_EXTENSIBLE);
+    if (!empty)
+        return false;
+    result->setLastPropertyInfallible(empty);
 
     // This is usually args.rval() from build or construct.
     vp.setObject(*result);
@@ -1008,30 +1107,13 @@ ParallelArrayObject::construct(JSContext *cx, unsigned argc, Value *vp)
         // When using an array value we can only make one dimensional arrays.
         IndexVector dims(cx);
         uint32_t length;
-        if (!dims.resize(1) || !js_GetLengthProperty(cx, source, &length))
+        if (!dims.resize(1) || !GetLengthProperty(cx, source, &length))
             return false;
         dims[0] = length;
 
-        RootedObject buffer(cx);
-
-        // If the source is already a dense array, just copy it over
-        // wholesale. Else copy it pointwise.
-        if (source->isDenseArray()) {
-            buffer = NewDenseArrayWithType(cx, length, source);
-            if (!buffer)
-                return false;
-        } else {
-            buffer = NewDenseArrayWithType(cx, length);
-            if (!buffer)
-                return false;
-
-            RootedValue elem(cx);
-            for (uint32_t i = 0; i < length; i++) {
-                if (!source->getElement(cx, i, &elem))
-                    return false;
-                buffer->setDenseArrayElementWithType(cx, i, elem);
-            }
-        }
+        RootedObject buffer(cx, NewDenseCopiedArrayWithType(cx, length, source));
+        if (!buffer)
+            return false;
 
         return create(cx, buffer, 0, dims, args.rval());
     }
@@ -1052,7 +1134,14 @@ ParallelArrayObject::construct(JSContext *cx, unsigned argc, Value *vp)
         if (!iv.dimensions.resize(1) || !ToUint32(cx, args[0], &iv.dimensions[0]))
             return false;
     }
-    if (!iv.initialize(0))
+
+    // If the first argument wasn't a array-like or had no length, assume
+    // empty parallel array, i.e. with shape being [0].
+    if (iv.dimensions.length() == 0 && !iv.dimensions.append(0))
+        return false;
+
+    // Initialize with every dimension packed.
+    if (!iv.initialize(iv.dimensions.length()))
         return false;
 
     // Extract second argument, the elemental function.
@@ -1069,13 +1158,15 @@ ParallelArrayObject::construct(JSContext *cx, unsigned argc, Value *vp)
         return false;
 
 #ifdef DEBUG
-    if (args.length() > 1) {
+    if (args.length() > 2) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            if (!options.check(cx, options.mode->build(cx, iv, elementalFun, buffer)))
-                return false;
-            return create(cx, buffer, 0, iv.dimensions, args.rval());
+        if (!options.init(cx, args[2]) ||
+            !options.check(cx, options.mode->build(cx, iv, elementalFun, buffer)))
+        {
+            return false;
         }
+
+        return create(cx, buffer, 0, iv.dimensions, args.rval());
     }
 #endif
 
@@ -1108,11 +1199,13 @@ ParallelArrayObject::map(JSContext *cx, CallArgs args)
 #ifdef DEBUG
     if (args.length() > 1) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            if (!options.check(cx, options.mode->map(cx, obj, elementalFun, buffer)))
-                return false;
-            return create(cx, buffer, args.rval());
+        if (!options.init(cx, args[1]) ||
+            !options.check(cx, options.mode->map(cx, obj, elementalFun, buffer)))
+        {
+            return false;
         }
+
+        return create(cx, buffer, args.rval());
     }
 #endif
 
@@ -1147,10 +1240,11 @@ ParallelArrayObject::reduce(JSContext *cx, CallArgs args)
 #ifdef DEBUG
     if (args.length() > 1) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            return options.check(cx, options.mode->reduce(cx, obj, elementalFun, NullPtr(),
-                                                          args.rval()));
-        }
+        if (!options.init(cx, args[1]))
+            return false;
+
+        return options.check(cx, options.mode->reduce(cx, obj, elementalFun, NullPtr(),
+                                                      args.rval()));
     }
 #endif
 
@@ -1192,11 +1286,13 @@ ParallelArrayObject::scan(JSContext *cx, CallArgs args)
 #ifdef DEBUG
     if (args.length() > 1) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            if (!options.check(cx, options.mode->reduce(cx, obj, elementalFun, buffer, &dummy)))
-                return false;
-            return create(cx, buffer, args.rval());
+        if (!options.init(cx, args[1]) ||
+            !options.check(cx, options.mode->reduce(cx, obj, elementalFun, buffer, &dummy)))
+        {
+            return false;
         }
+
+        return create(cx, buffer, args.rval());
     }
 #endif
 
@@ -1227,7 +1323,7 @@ ParallelArrayObject::scatter(JSContext *cx, CallArgs args)
     // Get the scatter vector.
     RootedObject targets(cx, &args[0].toObject());
     uint32_t targetsLength;
-    if (!js_GetLengthProperty(cx, targets, &targetsLength))
+    if (!GetLengthProperty(cx, targets, &targetsLength))
         return false;
 
     // Don't iterate more than the length of the source array.
@@ -1265,16 +1361,16 @@ ParallelArrayObject::scatter(JSContext *cx, CallArgs args)
         return false;
 
 #ifdef DEBUG
-    if (args.length() > 1) {
+    if (args.length() > 4) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            if (!options.check(cx, options.mode->scatter(cx, obj, targets, defaultValue,
-                                                         conflictFun, buffer)))
-            {
-                return false;
-            }
-            return create(cx, buffer, args.rval());
+        if (!options.init(cx, args[4]) ||
+            !options.check(cx, options.mode->scatter(cx, obj, targets, defaultValue,
+                                                     conflictFun, buffer)))
+        {
+            return false;
         }
+
+        return create(cx, buffer, args.rval());
     }
 #endif
 
@@ -1314,11 +1410,13 @@ ParallelArrayObject::filter(JSContext *cx, CallArgs args)
 #ifdef DEBUG
     if (args.length() > 1) {
         DebugOptions options;
-        if (options.init(cx, args[1])) {
-            if (!options.check(cx, options.mode->filter(cx, obj, filters, buffer)))
-                return false;
-            return create(cx, buffer, args.rval());
+        if (!options.init(cx, args[1]) ||
+            !options.check(cx, options.mode->filter(cx, obj, filters, buffer)))
+        {
+            return false;
         }
+
+        return create(cx, buffer, args.rval());
     }
 #endif
 
@@ -1368,7 +1466,7 @@ ParallelArrayObject::partition(JSContext *cx, CallArgs args)
 
     // Throw if the outer dimension is not divisible by the new dimension.
     uint32_t outer = obj->outermostDimension();
-    if (outer % newDimension) {
+    if (newDimension == 0 || outer % newDimension) {
         JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_BAD_PARTITION);
         return false;
     }
@@ -1407,46 +1505,17 @@ ParallelArrayObject::get(JSContext *cx, CallArgs args)
     RootedParallelArrayObject obj(cx, as(&args.thisv().toObject()));
     RootedObject indicesObj(cx, &(args[0].toObject()));
 
-    if (obj->isOneDimensional()) {
-        uint32_t length;
-        if (is(indicesObj))
-            length = as(indicesObj)->outermostDimension();
-        else if (!js_GetLengthProperty(cx, indicesObj, &length))
-            return false;
-
-        // If we're one dimensional, indexing more than one dimension is
-        // definitely out of bounds.
-        if (length > 1) {
-            args.rval().setUndefined();
-            return true;
-        }
-
-        RootedValue elem(cx);
-        uint32_t index;
-        if (is(indicesObj)) {
-            if (!as(indicesObj)->getParallelArrayElement(cx, 0, &elem))
-                return false;
-        } else {
-            if (!indicesObj->getElement(cx, 0, &elem))
-                return false;
-        }
-
-        if (!ToUint32(cx, elem, &index))
-            return false;
-
-        return obj->getElementFromOnlyDimension(cx, index, args.rval());
-    }
-
     IndexInfo iv(cx);
     if (!iv.initialize(cx, obj, 0))
         return false;
     if (!ArrayLikeToIndexVector(cx, indicesObj, iv.indices))
         return false;
 
-    // Set undefined if definitely out of bounds.
-    if (iv.indices.length() > iv.dimensions.length()) {
-        args.rval().setUndefined();
-        return true;
+    // Throw if the shape of the index vector is wrong.
+    if (iv.indices.length() == 0 || iv.indices.length() > iv.dimensions.length()) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_BAD_ARG,
+                             ".prototype.get");
+        return false;
     }
 
     return obj->getParallelArrayElement(cx, iv, args.rval());
@@ -1455,7 +1524,14 @@ ParallelArrayObject::get(JSContext *cx, CallArgs args)
 bool
 ParallelArrayObject::dimensionsGetter(JSContext *cx, CallArgs args)
 {
-    args.rval().setObject(*(as(&args.thisv().toObject())->dimensionArray()));
+    RootedObject dimArray(cx, as(&args.thisv().toObject())->dimensionArray());
+    RootedObject copy(cx, NewDenseCopiedArray(cx, dimArray->getDenseArrayInitializedLength(),
+                                              dimArray->getDenseArrayElements()));
+    if (!copy)
+        return false;
+    // Reuse the existing dimension array's type.
+    copy->setType(dimArray->type());
+    args.rval().setObject(*copy);
     return true;
 }
 
@@ -1467,69 +1543,38 @@ ParallelArrayObject::lengthGetter(JSContext *cx, CallArgs args)
 }
 
 bool
-ParallelArrayObject::toStringBufferImpl(JSContext *cx, IndexInfo &iv, bool useLocale,
-                                        HandleObject buffer, StringBuffer &sb)
+ParallelArrayObject::toStringBuffer(JSContext *cx, bool useLocale, StringBuffer &sb)
 {
-    JS_ASSERT(iv.isInitialized());
-
-    // The dimension we're printing out.
-    uint32_t d = iv.indices.length() + 1;
-
-    // If we still have more dimensions to go.
-    if (d < iv.dimensions.length()) {
-        if (!sb.append('<'))
-            return false;
-
-        iv.indices.infallibleAppend(0);
-        uint32_t length = iv.dimensions[d - 1];
-        for (size_t i = 0; i < length; i++) {
-            iv.indices[d - 1] = i;
-            if (!toStringBufferImpl(cx, iv, useLocale, buffer, sb) ||
-                (i + 1 != length && !sb.append(',')))
-            {
-                return false;
-            }
-        }
-        iv.indices.shrinkBy(1);
-
-        if (!sb.append('>'))
-            return false;
-
-        return true;
-    }
-
-    // We're on the last dimension.
-    if (!sb.append('<'))
+    if (!JS_CHECK_OPERATION_LIMIT(cx))
         return false;
 
-    uint32_t offset;
-    uint32_t length;
+    RootedParallelArrayObject self(cx, this);
+    IndexInfo iv(cx);
 
-    // If the array is flat, we can just use the entire extent.
-    if (d == 1) {
-        offset = bufferOffset();
-        length = iv.dimensions[0];
-    } else {
-        offset = bufferOffset() + iv.toScalar();
-        length = iv.partialProducts[d - 2];
-    }
+    if (!self->getDimensions(cx, iv.dimensions) || !iv.initialize(iv.dimensions.length()))
+        return false;
+
+    uint32_t length = iv.scalarLengthOfDimensions();
 
     RootedValue tmp(cx);
     RootedValue localeElem(cx);
     RootedId id(cx);
 
-    const Value *start = buffer->getDenseArrayElements() + offset;
+    const Value *start = buffer()->getDenseArrayElements() + bufferOffset();
     const Value *end = start + length;
     const Value *elem;
 
-    for (elem = start; elem < end; elem++) {
-        if (!JS_CHECK_OPERATION_LIMIT(cx))
+    for (elem = start; elem < end; elem++, iv.bump()) {
+        // All holes in parallel arrays are eagerly filled with undefined.
+        JS_ASSERT(!elem->isMagic(JS_ARRAY_HOLE));
+
+        if (!OpenDelimiters(iv, sb))
             return false;
 
-        if (!elem->isMagic(JS_ARRAY_HOLE) && !elem->isNullOrUndefined()) {
+        if (!elem->isNullOrUndefined()) {
             if (useLocale) {
                 tmp = *elem;
-                JSObject *robj = ToObject(cx, tmp);
+                RootedObject robj(cx, ToObject(cx, tmp));
                 if (!robj)
                     return false;
 
@@ -1545,25 +1590,11 @@ ParallelArrayObject::toStringBufferImpl(JSContext *cx, IndexInfo &iv, bool useLo
             }
         }
 
-        if (elem + 1 != end && !sb.append(','))
+        if (!CloseDelimiters(iv, sb))
             return false;
     }
 
-    if (!sb.append('>'))
-        return false;
-
     return true;
-}
-
-bool
-ParallelArrayObject::toStringBuffer(JSContext *cx, bool useLocale, StringBuffer &sb)
-{
-    RootedParallelArrayObject self(cx, this);
-    IndexInfo iv(cx);
-    if (!iv.initialize(cx, self, 0))
-        return false;
-    RootedObject buffer(cx, this->buffer());
-    return toStringBufferImpl(cx, iv, useLocale, buffer, sb);
 }
 
 bool
@@ -1607,18 +1638,13 @@ JSBool
 ParallelArrayObject::lookupGeneric(JSContext *cx, HandleObject obj, HandleId id,
                                    MutableHandleObject objp, MutableHandleShape propp)
 {
-    RootedObject buffer(cx, as(obj)->buffer());
+    uint32_t i;
+    if (js_IdIsIndex(id, &i))
+        return lookupElement(cx, obj, i, objp, propp);
 
-    if (JSID_IS_ATOM(id, cx->runtime->atomState.lengthAtom) ||
-        as(obj)->inOutermostDimensionRange(cx, id)) {
-        MarkNonNativePropertyFound(obj, propp);
-        objp.set(obj);
-        return true;
-    }
-
-    if (JSObject *proto = obj->getProto()) {
-        return proto->lookupGeneric(cx, id, objp, propp);
-    }
+    RootedObject proto(cx, obj->getProto());
+    if (proto)
+        return JSObject::lookupGeneric(cx, proto, id, objp, propp);
 
     objp.set(NULL);
     propp.set(NULL);
@@ -1637,14 +1663,12 @@ JSBool
 ParallelArrayObject::lookupElement(JSContext *cx, HandleObject obj, uint32_t index,
                                    MutableHandleObject objp, MutableHandleShape propp)
 {
-    if (as(obj)->inOutermostDimensionRange(index)) {
+    // No prototype walking for elements.
+    if (index < as(obj)->outermostDimension()) {
         MarkNonNativePropertyFound(obj, propp);
         objp.set(obj);
         return true;
     }
-
-    if (JSObject *proto = obj->getProto())
-        return proto->lookupElement(cx, index, objp, propp);
 
     objp.set(NULL);
     propp.set(NULL);
@@ -1660,11 +1684,27 @@ ParallelArrayObject::lookupSpecial(JSContext *cx, HandleObject obj, HandleSpecia
 }
 
 JSBool
-ParallelArrayObject::defineGeneric(JSContext *cx, HandleObject obj, HandleId id, HandleValue Value,
+ParallelArrayObject::defineGeneric(JSContext *cx, HandleObject obj, HandleId id, HandleValue value,
                                    JSPropertyOp getter, StrictPropertyOp setter, unsigned attrs)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    uint32_t i;
+    if (js_IdIsIndex(id, &i) && i < as(obj)->outermostDimension()) {
+        RootedValue existingValue(cx);
+        if (!as(obj)->getParallelArrayElement(cx, i, &existingValue))
+            return false;
+
+        bool same;
+        if (!SameValue(cx, value, existingValue, &same))
+            return false;
+        if (!same)
+            return Throw(cx, id, JSMSG_CANT_REDEFINE_PROP);
+    } else {
+        RootedValue tmp(cx, value);
+        if (!setGeneric(cx, obj, id, &tmp, true))
+            return false;
+    }
+
+    return setGenericAttributes(cx, obj, id, &attrs);
 }
 
 JSBool
@@ -1672,8 +1712,8 @@ ParallelArrayObject::defineProperty(JSContext *cx, HandleObject obj,
                                     HandlePropertyName name, HandleValue value,
                                     JSPropertyOp getter, StrictPropertyOp setter, unsigned attrs)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, NameToId(name));
+    return defineGeneric(cx, obj, id, value, getter, setter, attrs);
 }
 
 JSBool
@@ -1681,8 +1721,10 @@ ParallelArrayObject::defineElement(JSContext *cx, HandleObject obj,
                                    uint32_t index, HandleValue value,
                                    PropertyOp getter, StrictPropertyOp setter, unsigned attrs)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx);
+    if (!IndexToId(cx, index, id.address()))
+        return false;
+    return defineGeneric(cx, obj, id, value, getter, setter, attrs);
 }
 
 JSBool
@@ -1690,19 +1732,23 @@ ParallelArrayObject::defineSpecial(JSContext *cx, HandleObject obj,
                                    HandleSpecialId sid, HandleValue value,
                                    PropertyOp getter, StrictPropertyOp setter, unsigned attrs)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, SPECIALID_TO_JSID(sid));
+    return defineGeneric(cx, obj, id, value, getter, setter, attrs);
 }
 
 JSBool
 ParallelArrayObject::getGeneric(JSContext *cx, HandleObject obj, HandleObject receiver,
                                 HandleId id, MutableHandleValue vp)
 {
-    Value idval = IdToValue(id);
+    RootedValue idval(cx, IdToValue(id));
 
     uint32_t index;
     if (IsDefinitelyIndex(idval, &index))
         return getElement(cx, obj, receiver, index, vp);
+
+    Rooted<SpecialId> sid(cx);
+    if (ValueIsSpecial(obj, &idval, sid.address(), cx))
+        return getSpecial(cx, obj, receiver, sid, vp);
 
     JSAtom *atom = ToAtom(cx, idval);
     if (!atom)
@@ -1719,13 +1765,9 @@ JSBool
 ParallelArrayObject::getProperty(JSContext *cx, HandleObject obj, HandleObject receiver,
                                  HandlePropertyName name, MutableHandleValue vp)
 {
-    if (name == cx->runtime->atomState.lengthAtom) {
-        vp.setNumber(as(obj)->outermostDimension());
-        return true;
-    }
-
-    if (JSObject *proto = obj->getProto())
-        return proto->getProperty(cx, receiver, name, vp);
+    RootedObject proto(cx, obj->getProto());
+    if (proto)
+        return JSObject::getProperty(cx, proto, receiver, name, vp);
 
     vp.setUndefined();
     return true;
@@ -1735,16 +1777,24 @@ JSBool
 ParallelArrayObject::getElement(JSContext *cx, HandleObject obj, HandleObject receiver,
                                 uint32_t index, MutableHandleValue vp)
 {
+    // Unlike normal arrays, [] for ParallelArray does not walk the prototype
+    // chain and just returns undefined.
+    return as(obj)->getParallelArrayElement(cx, index, vp);
+}
+
+JSBool
+ParallelArrayObject::getElementIfPresent(JSContext *cx, HandleObject obj, HandleObject receiver,
+                                         uint32_t index, MutableHandleValue vp, bool *present)
+{
     RootedParallelArrayObject source(cx, as(obj));
-    if (source->inOutermostDimensionRange(index)) {
-        if (source->isOneDimensional())
-            return source->getElementFromOnlyDimension(cx, index, vp);
-        return source->getParallelArrayElement(cx, index, vp);
+    if (index < source->outermostDimension()) {
+        if (!source->getParallelArrayElement(cx, index, vp))
+            return false;
+        *present = true;
+        return true;
     }
 
-    if (JSObject *proto = obj->getProto())
-        return proto->getElement(cx, receiver, index, vp);
-
+    *present = false;
     vp.setUndefined();
     return true;
 }
@@ -1766,43 +1816,57 @@ JSBool
 ParallelArrayObject::setGeneric(JSContext *cx, HandleObject obj, HandleId id,
                                 MutableHandleValue vp, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    JS_ASSERT(!obj->isExtensible());
+
+    if (IdIsInBoundsIndex(cx, obj, id)) {
+        if (strict)
+            return JSObject::reportReadOnly(cx, id);
+        if (cx->hasStrictOption())
+            return JSObject::reportReadOnly(cx, id, JSREPORT_STRICT | JSREPORT_WARNING);
+    } else {
+        if (strict)
+            return obj->reportNotExtensible(cx);
+        if (cx->hasStrictOption())
+            return obj->reportNotExtensible(cx, JSREPORT_STRICT | JSREPORT_WARNING);
+    }
+
+    return true;
 }
 
 JSBool
 ParallelArrayObject::setProperty(JSContext *cx, HandleObject obj, HandlePropertyName name,
                                  MutableHandleValue vp, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, NameToId(name));
+    return setGeneric(cx, obj, id, vp, strict);
 }
 
 JSBool
 ParallelArrayObject::setElement(JSContext *cx, HandleObject obj, uint32_t index,
                                 MutableHandleValue vp, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx);
+    if (!IndexToId(cx, index, id.address()))
+        return false;
+    return setGeneric(cx, obj, id, vp, strict);
 }
 
 JSBool
 ParallelArrayObject::setSpecial(JSContext *cx, HandleObject obj, HandleSpecialId sid,
                                 MutableHandleValue vp, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, SPECIALID_TO_JSID(sid));
+    return setGeneric(cx, obj, id, vp, strict);
 }
 
 JSBool
 ParallelArrayObject::getGenericAttributes(JSContext *cx, HandleObject obj, HandleId id,
                                           unsigned *attrsp)
 {
-    if (JSID_IS_ATOM(id, cx->runtime->atomState.lengthAtom))
-        *attrsp = JSPROP_PERMANENT | JSPROP_READONLY;
-    else
-        *attrsp = JSPROP_PERMANENT | JSPROP_READONLY | JSPROP_ENUMERATE;
-
+    *attrsp = JSPROP_PERMANENT | JSPROP_READONLY;
+    uint32_t i;
+    if (js_IdIsIndex(id, &i))
+        *attrsp |= JSPROP_ENUMERATE;
     return true;
 }
 
@@ -1810,8 +1874,7 @@ JSBool
 ParallelArrayObject::getPropertyAttributes(JSContext *cx, HandleObject obj, HandlePropertyName name,
                                            unsigned *attrsp)
 {
-    if (name == cx->runtime->atomState.lengthAtom)
-        *attrsp = JSPROP_PERMANENT | JSPROP_READONLY;
+    *attrsp = JSPROP_PERMANENT | JSPROP_READONLY;
     return true;
 }
 
@@ -1835,96 +1898,119 @@ JSBool
 ParallelArrayObject::setGenericAttributes(JSContext *cx, HandleObject obj, HandleId id,
                                           unsigned *attrsp)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    if (IdIsInBoundsIndex(cx, obj, id)) {
+        unsigned attrs;
+        if (!getGenericAttributes(cx, obj, id, &attrs))
+            return false;
+        if (*attrsp != attrs)
+            return Throw(cx, id, JSMSG_CANT_REDEFINE_PROP);
+    }
+
+    return obj->reportNotExtensible(cx);
 }
 
 JSBool
 ParallelArrayObject::setPropertyAttributes(JSContext *cx, HandleObject obj, HandlePropertyName name,
                                            unsigned *attrsp)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, NameToId(name));
+    return setGenericAttributes(cx, obj, id, attrsp);
 }
 
 JSBool
 ParallelArrayObject::setElementAttributes(JSContext *cx, HandleObject obj, uint32_t index,
                                           unsigned *attrsp)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx);
+    if (!IndexToId(cx, index, id.address()))
+        return false;
+    return setGenericAttributes(cx, obj, id, attrsp);
 }
 
 JSBool
 ParallelArrayObject::setSpecialAttributes(JSContext *cx, HandleObject obj, HandleSpecialId sid,
                                           unsigned *attrsp)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, SPECIALID_TO_JSID(sid));
+    return setGenericAttributes(cx, obj, id, attrsp);
 }
 
 JSBool
 ParallelArrayObject::deleteGeneric(JSContext *cx, HandleObject obj, HandleId id,
                                    MutableHandleValue rval, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    if (IdIsInBoundsIndex(cx, obj, id)) {
+        if (strict)
+            return obj->reportNotConfigurable(cx, id);
+        if (cx->hasStrictOption()) {
+            if (!obj->reportNotConfigurable(cx, id, JSREPORT_STRICT | JSREPORT_WARNING))
+                return false;
+        }
+
+        rval.setBoolean(false);
+        return true;
+    }
+
+    rval.setBoolean(true);
+    return true;
 }
 
 JSBool
 ParallelArrayObject::deleteProperty(JSContext *cx, HandleObject obj, HandlePropertyName name,
                                     MutableHandleValue rval, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, NameToId(name));
+    return deleteGeneric(cx, obj, id, rval, strict);
 }
 
 JSBool
 ParallelArrayObject::deleteElement(JSContext *cx, HandleObject obj, uint32_t index,
                                    MutableHandleValue rval, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx);
+    if (!IndexToId(cx, index, id.address()))
+        return false;
+    return deleteGeneric(cx, obj, id, rval, strict);
 }
 
 JSBool
 ParallelArrayObject::deleteSpecial(JSContext *cx, HandleObject obj, HandleSpecialId sid,
                                    MutableHandleValue rval, JSBool strict)
 {
-    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_PAR_ARRAY_IMMUTABLE);
-    return false;
+    RootedId id(cx, SPECIALID_TO_JSID(sid));
+    return deleteGeneric(cx, obj, id, rval, strict);
 }
 
-JSBool
-ParallelArrayObject::enumerate(JSContext *cx, HandleObject obj, JSIterateOp enum_op,
-                               Value *statep, jsid *idp)
+bool
+ParallelArrayObject::enumerate(JSContext *cx, HandleObject obj, unsigned flags,
+                               AutoIdVector *props)
 {
-    JS_ASSERT(is(obj));
     RootedParallelArrayObject source(cx, as(obj));
 
-    uint32_t index;
-    switch (enum_op) {
-      case JSENUMERATE_INIT_ALL:
-      case JSENUMERATE_INIT:
-        statep->setInt32(0);
-        if (idp)
-            *idp = ::INT_TO_JSID(source->outermostDimension());
-        break;
-
-      case JSENUMERATE_NEXT:
-        index = static_cast<uint32_t>(statep->toInt32());
-        if (index < source->outermostDimension()) {
-            *idp = ::INT_TO_JSID(index);
-            statep->setInt32(index + 1);
-        } else {
-            JS_ASSERT(index == source->outermostDimension());
-            statep->setNull();
+    // ParallelArray objects have no holes.
+    if (source->outermostDimension() > 0) {
+        for (uint32_t i = 0; i < source->outermostDimension(); i++) {
+            if (!props->append(INT_TO_JSID(i)))
+                return false;
         }
-        break;
+    }
 
-      case JSENUMERATE_DESTROY:
-        statep->setNull();
-        break;
+    if (flags & JSITER_OWNONLY)
+        return true;
+
+    RootedObject proto(cx, obj->getProto());
+    if (proto) {
+        AutoIdVector protoProps(cx);
+        if (!GetPropertyNames(cx, proto, flags, &protoProps))
+            return false;
+
+        // ParallelArray objects do not inherit any indexed properties on the
+        // prototype chain.
+        uint32_t dummy;
+        for (uint32_t i = 0; i < protoProps.length(); i++) {
+            if (!js_IdIsIndex(protoProps[i], &dummy) && !props->append(protoProps[i]))
+                return false;
+        }
     }
 
     return true;

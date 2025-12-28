@@ -5,7 +5,6 @@
 
 package org.mozilla.gecko;
 
-import org.mozilla.gecko.gfx.GeckoLayerClient;
 import org.mozilla.gecko.gfx.InputConnectionHandler;
 
 import android.R;
@@ -40,6 +39,7 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
+import java.util.Locale;
 import java.util.Timer;
 import java.util.TimerTask;
 
@@ -87,7 +87,9 @@ class GeckoInputConnection
     private static final Timer mIMETimer = new Timer("GeckoInputConnection Timer");
     private static int mIMEState;
     private static String mIMETypeHint = "";
+    private static String mIMEModeHint = "";
     private static String mIMEActionHint = "";
+    private static Boolean sIsPreJellyBeanAsusTransformer;
 
     private String mCurrentInputMethod;
 
@@ -154,15 +156,19 @@ class GeckoInputConnection
 
     @Override
     public boolean finishComposingText() {
-        // finishComposingText() is sometimes called even when we are not composing text.
-        if (hasCompositionString()) {
-            if (DEBUG) Log.d(LOGTAG, ". . . finishComposingText: endComposition");
-            endComposition();
-        }
-
-        beginBatchEdit();
-        removeComposingSpans(mEditable);
-        endBatchEdit();
+        // finishComposingText() is called by the input method manager from a background
+        // thread so we have to make sure it's run in the ui thread.
+        postToUiThread(new Runnable() {
+            public void run() {
+                if (hasCompositionString()) {
+                    if (DEBUG) Log.d(LOGTAG, ". . . finishComposingText: endComposition");
+                    endComposition();
+                }
+                beginBatchEdit();
+                removeComposingSpans(mEditable);
+                endBatchEdit();
+            }
+        });
         return true;
     }
 
@@ -236,6 +242,12 @@ class GeckoInputConnection
         return super.setSelection(newSelection.start, newSelection.end);
     }
 
+    private static void postToUiThread(Runnable runnable) {
+        // postToUiThread() is called by the Gecko and TimerTask threads.
+        // The UI thread does not need to post Runnables to itself.
+        GeckoApp.mAppContext.mMainHandler.post(runnable);
+    }
+
     @Override
     public CharSequence getTextBeforeCursor(int length, int flags) {
         // Avoid underrunning text buffer.
@@ -276,8 +288,7 @@ class GeckoInputConnection
     }
 
     private static View getView() {
-        GeckoLayerClient layerClient = GeckoApp.mAppContext.getLayerClient();
-        return (layerClient == null ? null : layerClient.getView());
+        return GeckoApp.mAppContext.getLayerView();
     }
 
     private Span getSelection() {
@@ -490,16 +501,28 @@ class GeckoInputConnection
             }
         }
 
-        if (imm != null && imm.isFullscreenMode()) {
-            View v = getView();
-            if (hasCompositionString()) {
-                Span span = getComposingSpan();
-                imm.updateSelection(v, start, end, span.start, span.end);
-            } else {
-                imm.updateSelection(v, start, end, -1, -1);
+        // FIXME: Remove this postToUiThread() after bug 780543 is fixed.
+        final int oldStart = start;
+        final int oldEnd = end;
+        postToUiThread(new Runnable() {
+            public void run() {
+                InputMethodManager imm = getInputMethodManager();
+                if (imm != null && imm.isFullscreenMode()) {
+                    int newStart;
+                    int newEnd;
+                    Span span = getComposingSpan();
+                    if (span != null && hasCompositionString()) {
+                        newStart = span.start;
+                        newEnd = span.end;
+                    } else {
+                        newStart = -1;
+                        newEnd = -1;
+                    }
+                    View v = getView();
+                    imm.updateSelection(v, oldStart, oldEnd, newStart, newEnd);
+                }
             }
-
-        }
+        });
     }
 
     protected void resetCompositionState() {
@@ -533,9 +556,9 @@ class GeckoInputConnection
             // Such string cannot be handled by Gecko, so we convert it to a key press instead
             if (changedChar == '\n') {
                 processKeyDown(KeyEvent.KEYCODE_ENTER, new KeyEvent(KeyEvent.ACTION_DOWN,
-                                                                    KeyEvent.KEYCODE_ENTER), false);
+                                                                    KeyEvent.KEYCODE_ENTER));
                 processKeyUp(KeyEvent.KEYCODE_ENTER, new KeyEvent(KeyEvent.ACTION_UP,
-                                                                  KeyEvent.KEYCODE_ENTER), false);
+                                                                  KeyEvent.KEYCODE_ENTER));
                 return;
             }
 
@@ -855,11 +878,14 @@ class GeckoInputConnection
     }
 
     public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+        if (hasBuggyHardwareKeyboardLayout())
+            return false;
+
         switch (event.getAction()) {
             case KeyEvent.ACTION_DOWN:
-                return processKeyDown(keyCode, event, true);
+                return processKeyDown(keyCode, event);
             case KeyEvent.ACTION_UP:
-                return processKeyUp(keyCode, event, true);
+                return processKeyUp(keyCode, event);
             case KeyEvent.ACTION_MULTIPLE:
                 return onKeyMultiple(keyCode, event.getRepeatCount(), event);
         }
@@ -867,14 +893,12 @@ class GeckoInputConnection
     }
 
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        return processKeyDown(keyCode, event, false);
+        return processKeyDown(keyCode, event);
     }
 
-    private boolean processKeyDown(int keyCode, KeyEvent event, boolean isPreIme) {
+    private boolean processKeyDown(int keyCode, KeyEvent event) {
         if (DEBUG) {
-            Log.d(LOGTAG, "IME: processKeyDown(keyCode=" + keyCode + ", event=" + event + ", "
-                          + isPreIme + ")");
-            GeckoApp.assertOnUiThread();
+            Log.d(LOGTAG, "IME: processKeyDown(keyCode=" + keyCode + ", event=" + event + ")");
         }
 
         if (keyCode > KeyEvent.getMaxKeyCode())
@@ -902,11 +926,6 @@ class GeckoInputConnection
                 break;
         }
 
-        if (isPreIme && mIMEState != IME_STATE_DISABLED &&
-            (event.getMetaState() & KeyEvent.META_ALT_ON) != 0)
-            // Let active IME process pre-IME key events
-            return false;
-
         View view = getView();
         KeyListener keyListener = TextKeyListener.getInstance();
 
@@ -928,14 +947,12 @@ class GeckoInputConnection
     }
 
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        return processKeyUp(keyCode, event, false);
+        return processKeyUp(keyCode, event);
     }
 
-    private boolean processKeyUp(int keyCode, KeyEvent event, boolean isPreIme) {
+    private boolean processKeyUp(int keyCode, KeyEvent event) {
         if (DEBUG) {
-            Log.d(LOGTAG, "IME: processKeyUp(keyCode=" + keyCode + ", event=" + event + ", "
-                          + isPreIme + ")");
-            GeckoApp.assertOnUiThread();
+            Log.d(LOGTAG, "IME: processKeyUp(keyCode=" + keyCode + ", event=" + event + ")");
         }
 
         if (keyCode > KeyEvent.getMaxKeyCode())
@@ -949,11 +966,6 @@ class GeckoInputConnection
             default:
                 break;
         }
-
-        if (isPreIme && mIMEState != IME_STATE_DISABLED &&
-            (event.getMetaState() & KeyEvent.META_ALT_ON) != 0)
-            // Let active IME process pre-IME key events
-            return false;
 
         View view = getView();
         KeyListener keyListener = TextKeyListener.getInstance();
@@ -1044,7 +1056,7 @@ class GeckoInputConnection
         });
     }
 
-    public void notifyIMEEnabled(final int state, final String typeHint, final String actionHint) {
+    public void notifyIMEEnabled(final int state, final String typeHint, final String modeHint, final String actionHint) {
         postToUiThread(new Runnable() {
             public void run() {
                 View v = getView();
@@ -1055,6 +1067,7 @@ class GeckoInputConnection
                    In addition, the IME UI is hidden */
                 mIMEState = state;
                 mIMETypeHint = (typeHint == null) ? "" : typeHint;
+                mIMEModeHint = (modeHint == null) ? "" : modeHint;
                 mIMEActionHint = (actionHint == null) ? "" : actionHint;
                 IMEStateUpdater.enableIME();
             }
@@ -1063,18 +1076,26 @@ class GeckoInputConnection
 
     public final void notifyIMEChange(final String text, final int start, final int end,
                                       final int newEnd) {
-        postToUiThread(new Runnable() {
-            public void run() {
-                InputMethodManager imm = getInputMethodManager();
-                if (imm == null)
-                    return;
-
-                if (newEnd < 0)
-                    notifySelectionChange(imm, start, end);
-                else
-                    notifyTextChange(imm, text, start, end, newEnd);
-            }
-        });
+        if (newEnd < 0) {
+            // FIXME: Post notifySelectionChange() to UI thread after bug 780543 is fixed.
+            // notifyIMEChange() is called on the Gecko thread. We want to run all
+            // InputMethodManager code on the UI thread to avoid IME race conditions that cause
+            // crashes like bug 747629. However, if notifySelectionChange() is run on the UI thread,
+            // it causes mysterious problems with repeating characters like bug 780543. This
+            // band-aid fix is to run all InputMethodManager code on the UI thread except
+            // notifySelectionChange() until I can find the root cause.
+            InputMethodManager imm = getInputMethodManager();
+            if (imm != null)
+                notifySelectionChange(imm, start, end);
+        } else {
+            postToUiThread(new Runnable() {
+                public void run() {
+                    InputMethodManager imm = getInputMethodManager();
+                    if (imm != null)
+                        notifyTextChange(imm, text, start, end, newEnd);
+                }
+            });
+        }
     }
 
     /* Delay updating IME states (see bug 573800) */
@@ -1170,10 +1191,16 @@ class GeckoInputConnection
         return "\"" + s.toString().replace('\n', UNICODE_CRARR) + "\"";
     }
 
-    private static void postToUiThread(Runnable runnable) {
-        // postToUiThread() is called by the Gecko and TimerTask threads.
-        // The UI thread does not need to post Runnables to itself.
-        GeckoApp.mAppContext.mMainHandler.post(runnable);
+    private static boolean hasBuggyHardwareKeyboardLayout() {
+        // Asus Transformers generate en-US keycodes for HKB keys, regardless of system locale or
+        // keyboard layout. This bug is reportedly fixed in JB. See bug 669361 and bug 712018.
+        if (sIsPreJellyBeanAsusTransformer == null) {
+            sIsPreJellyBeanAsusTransformer = Build.VERSION.SDK_INT < 16 &&
+                                             "asus".equals(Build.BRAND) &&
+                                             "EeePad".equals(Build.BOARD);
+        }
+        // The locale may change while Firefox is running, but the device and OS should not. :)
+        return sIsPreJellyBeanAsusTransformer && !Locale.getDefault().equals(Locale.US);
     }
 
     private static final class Span {
@@ -1263,7 +1290,6 @@ private static final class DebugGeckoInputConnection extends GeckoInputConnectio
     @Override
     public boolean finishComposingText() {
         Log.d(LOGTAG, "IME: finishComposingText");
-        GeckoApp.assertOnUiThread();
         return super.finishComposingText();
     }
 
@@ -1271,7 +1297,7 @@ private static final class DebugGeckoInputConnection extends GeckoInputConnectio
     public Editable getEditable() {
         Editable editable = super.getEditable();
         Log.d(LOGTAG, "IME: getEditable -> " + prettyPrintString(editable));
-        GeckoApp.assertOnUiThread();
+        // FIXME: Uncomment assert after bug 780543 is fixed. //GeckoApp.assertOnUiThread();
         return editable;
     }
 
@@ -1366,7 +1392,8 @@ private static final class DebugGeckoInputConnection extends GeckoInputConnectio
     @Override
     protected void notifySelectionChange(InputMethodManager imm, int start, int end) {
         // notifySelectionChange() call is posted to UI thread from notifyIMEChange().
-        GeckoApp.assertOnUiThread();
+        // FIXME: Uncomment assert after bug 780543 is fixed.
+        //GeckoApp.assertOnUiThread();
         Log.d(LOGTAG, String.format("IME: >notifySelectionChange(start=%d, end=%d)", start, end));
         super.notifySelectionChange(imm, start, end);
     }
@@ -1455,13 +1482,14 @@ private static final class DebugGeckoInputConnection extends GeckoInputConnectio
     }
 
     @Override
-    public void notifyIMEEnabled(int state, String typeHint, String actionHint) {
+    public void notifyIMEEnabled(int state, String typeHint, String modeHint, String actionHint) {
         Log.d(LOGTAG, "IME: >notifyIMEEnabled(state=" + state + ", typeHint=\"" + typeHint
-                      + "\", actionHint=\"" + actionHint + "\"");
+                      + "\", modeHint=\"" + modeHint + "\", actionHint=\""
+                      + actionHint + "\"");
         GeckoApp.assertOnGeckoThread();
         if (state < IME_STATE_DISABLED || state > IME_STATE_PLUGIN)
             throw new IllegalArgumentException("Unexpected IMEState=" + state);
-        super.notifyIMEEnabled(state, typeHint, actionHint);
+        super.notifyIMEEnabled(state, typeHint, modeHint, actionHint);
     }
 }
 

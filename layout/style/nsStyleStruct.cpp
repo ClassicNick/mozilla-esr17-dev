@@ -51,7 +51,7 @@ static bool EqualURIs(nsIURI *aURI1, nsIURI *aURI2)
           eq);
 }
 
-static bool EqualURIs(nsCSSValue::URL *aURI1, nsCSSValue::URL *aURI2)
+static bool EqualURIs(mozilla::css::URLValue *aURI1, mozilla::css::URLValue *aURI2)
 {
   return aURI1 == aURI2 ||    // handle null==null, and optimize
          (aURI1 && aURI2 && aURI1->URIEquals(*aURI2));
@@ -89,8 +89,9 @@ static nsChangeHint CalcShadowDifference(nsCSSShadowArray* lhs,
 // nsStyleFont
 //
 nsStyleFont::nsStyleFont(const nsFont& aFont, nsPresContext *aPresContext)
-  : mFont(aFont),
-    mGenericID(kGenericFont_NONE)
+  : mFont(aFont)
+  , mGenericID(kGenericFont_NONE)
+  , mExplicitLanguage(false)
 {
   MOZ_COUNT_CTOR(nsStyleFont);
   Init(aPresContext);
@@ -101,6 +102,7 @@ nsStyleFont::nsStyleFont(const nsStyleFont& aSrc)
   , mSize(aSrc.mSize)
   , mGenericID(aSrc.mGenericID)
   , mScriptLevel(aSrc.mScriptLevel)
+  , mExplicitLanguage(aSrc.mExplicitLanguage)
   , mScriptUnconstrainedSize(aSrc.mScriptUnconstrainedSize)
   , mScriptMinSize(aSrc.mScriptMinSize)
   , mScriptSizeMultiplier(aSrc.mScriptSizeMultiplier)
@@ -111,8 +113,10 @@ nsStyleFont::nsStyleFont(const nsStyleFont& aSrc)
 
 nsStyleFont::nsStyleFont(nsPresContext* aPresContext)
   // passing nullptr to GetDefaultFont make it use the doc language
-  : mFont(*(aPresContext->GetDefaultFont(kPresContext_DefaultVariableFont_ID, nullptr))),
-    mGenericID(kGenericFont_NONE)
+  : mFont(*(aPresContext->GetDefaultFont(kPresContext_DefaultVariableFont_ID,
+                                         nullptr)))
+  , mGenericID(kGenericFont_NONE)
+  , mExplicitLanguage(false)
 {
   MOZ_COUNT_CTOR(nsStyleFont);
   Init(aPresContext);
@@ -137,6 +141,8 @@ nsStyleFont::Init(nsPresContext* aPresContext)
   if (!language.IsEmpty() &&
       language.FindChar(PRUnichar(',')) == kNotFound) {
     mLanguage = do_GetAtom(language);
+    // NOTE:  This does *not* count as an explicit language; in other
+    // words, it doesn't trigger language-specific hyphenation.
   } else {
     // we didn't find a (usable) Content-Language, so we fall back
     // to whatever the presContext guessed from the charset
@@ -161,7 +167,8 @@ nsStyleFont::Destroy(nsPresContext* aContext) {
 nsChangeHint nsStyleFont::CalcDifference(const nsStyleFont& aOther) const
 {
   if (mSize != aOther.mSize ||
-      mLanguage != aOther.mLanguage) {
+      mLanguage != aOther.mLanguage ||
+      mExplicitLanguage != aOther.mExplicitLanguage) {
     return NS_STYLE_HINT_REFLOW;
   }
   return CalcFontDifference(mFont, aOther.mFont);
@@ -217,11 +224,11 @@ static bool IsFixedData(const nsStyleSides& aSides, bool aEnumOK)
 
 static nscoord CalcCoord(const nsStyleCoord& aCoord, 
                          const nscoord* aEnumTable, 
-                         PRInt32 aNumEnums)
+                         int32_t aNumEnums)
 {
   if (aCoord.GetUnit() == eStyleUnit_Enumerated) {
     NS_ABORT_IF_FALSE(aEnumTable, "must have enum table");
-    PRInt32 value = aCoord.GetIntValue();
+    int32_t value = aCoord.GetIntValue();
     if (0 <= value && value < aNumEnums) {
       return aEnumTable[aCoord.GetIntValue()];
     }
@@ -433,7 +440,7 @@ nsStyleBorder::nsStyleBorder(const nsStyleBorder& aSrc)
   MOZ_COUNT_CTOR(nsStyleBorder);
   if (aSrc.mBorderColors) {
     EnsureBorderColors();
-    for (PRInt32 i = 0; i < 4; i++)
+    for (int32_t i = 0; i < 4; i++)
       if (aSrc.mBorderColors[i])
         mBorderColors[i] = aSrc.mBorderColors[i]->Clone();
       else
@@ -452,7 +459,7 @@ nsStyleBorder::~nsStyleBorder()
                     "nsStyleBorder being destroyed while still tracking image!");
   MOZ_COUNT_DTOR(nsStyleBorder);
   if (mBorderColors) {
-    for (PRInt32 i = 0; i < 4; i++)
+    for (int32_t i = 0; i < 4; i++)
       delete mBorderColors[i];
     delete [] mBorderColors;
   }
@@ -592,7 +599,7 @@ nsStyleBorder::UntrackImage(nsPresContext* aContext)
   // Unregister the image with the document
   nsIDocument* doc = aContext->Document();
   if (doc)
-    doc->RemoveImage(mBorderImageSource);
+    doc->RemoveImage(mBorderImageSource, nsIDocument::REQUEST_DISCARD);
 
   // Mark state
 #ifdef DEBUG
@@ -774,7 +781,6 @@ nsStyleColumn::nsStyleColumn(nsPresContext* aPresContext)
   mColumnCount = NS_STYLE_COLUMN_COUNT_AUTO;
   mColumnWidth.SetAutoValue();
   mColumnGap.SetNormalValue();
-  mColumnFill = NS_STYLE_COLUMN_FILL_BALANCE;
 
   mColumnRuleWidth = (aPresContext->GetBorderWidthTable())[NS_STYLE_BORDER_WIDTH_MEDIUM];
   mColumnRuleStyle = NS_STYLE_BORDER_STYLE_NONE;
@@ -806,8 +812,7 @@ nsChangeHint nsStyleColumn::CalcDifference(const nsStyleColumn& aOther) const
     return NS_STYLE_HINT_FRAMECHANGE;
 
   if (mColumnWidth != aOther.mColumnWidth ||
-      mColumnGap != aOther.mColumnGap ||
-      mColumnFill != aOther.mColumnFill)
+      mColumnGap != aOther.mColumnGap)
     return NS_STYLE_HINT_REFLOW;
 
   if (GetComputedColumnRuleWidth() != aOther.GetComputedColumnRuleWidth() ||
@@ -971,7 +976,7 @@ nsChangeHint nsStyleSVG::CalcDifference(const nsStyleSVG& aOther) const
   }
 
   // length of stroke dasharrays are the same (tested above) - check entries
-  for (PRUint32 i=0; i<mStrokeDasharrayLength; i++)
+  for (uint32_t i=0; i<mStrokeDasharrayLength; i++)
     if (mStrokeDasharray[i] != aOther.mStrokeDasharray[i]) {
       NS_UpdateHint(hint, nsChangeHint_RepaintFrame);
       return hint;
@@ -1207,38 +1212,33 @@ nsChangeHint nsStylePosition::CalcDifference(const nsStylePosition& aOther) cons
     return NS_CombineHint(hint, nsChangeHint_ReflowFrame);
   }
 
-  if (mWidth != aOther.mWidth ||
-      mMinWidth != aOther.mMinWidth ||
-      mMaxWidth != aOther.mMaxWidth) {
-    // None of our width differences can affect descendant intrinsic
-    // sizes and none of them need to force children to reflow.
-    return
-      NS_CombineHint(hint,
-                     NS_SubtractHint(nsChangeHint_ReflowFrame,
-                                     NS_CombineHint(nsChangeHint_ClearDescendantIntrinsics,
-                                                    nsChangeHint_NeedDirtyReflow)));
+  if ((mWidth == aOther.mWidth) &&
+      (mMinWidth == aOther.mMinWidth) &&
+      (mMaxWidth == aOther.mMaxWidth)) {
+    if (mOffset == aOther.mOffset) {
+      return hint;
+    } else {
+      // Offset changes only affect positioned content, and can't affect any
+      // intrinsic widths.  They also don't need to force reflow of
+      // descendants.
+      return NS_CombineHint(hint, nsChangeHint_NeedReflow);
+    }
   }
 
-  // If width and height have not changed, but any of the offsets have changed,
-  // then return the respective hints so that we would hopefully be able to
-  // avoid reflowing.
-  // Note that it is possible that we'll need to reflow when processing
-  // restyles, but we don't have enough information to make a good decision
-  // right now.
-  if (mOffset != aOther.mOffset) {
-    NS_UpdateHint(hint, nsChangeHint(nsChangeHint_RecomputePosition |
-                                     nsChangeHint_UpdateOverflow));
-  }
-  return hint;
+  // None of our width differences can affect descendant intrinsic
+  // sizes and none of them need to force children to reflow.
+  return
+    NS_CombineHint(hint,
+                   NS_SubtractHint(nsChangeHint_ReflowFrame,
+                                   NS_CombineHint(nsChangeHint_ClearDescendantIntrinsics,
+                                                  nsChangeHint_NeedDirtyReflow)));
 }
 
 #ifdef DEBUG
 /* static */
 nsChangeHint nsStylePosition::MaxDifference()
 {
-  return NS_CombineHint(NS_STYLE_HINT_REFLOW,
-                        nsChangeHint(nsChangeHint_RecomputePosition |
-                                     nsChangeHint_UpdateOverflow));
+  return NS_STYLE_HINT_REFLOW;
 }
 #endif
 
@@ -1414,7 +1414,7 @@ nsStyleGradient::operator==(const nsStyleGradient& aOther) const
   if (mStops.Length() != aOther.mStops.Length())
     return false;
 
-  for (PRUint32 i = 0; i < mStops.Length(); i++) {
+  for (uint32_t i = 0; i < mStops.Length(); i++) {
     if (mStops[i].mLocation != aOther.mStops[i].mLocation ||
         mStops[i].mColor != aOther.mStops[i].mColor)
       return false;
@@ -1434,7 +1434,7 @@ nsStyleGradient::nsStyleGradient(void)
 bool
 nsStyleGradient::IsOpaque()
 {
-  for (PRUint32 i = 0; i < mStops.Length(); i++) {
+  for (uint32_t i = 0; i < mStops.Length(); i++) {
     if (NS_GET_A(mStops[i].mColor) < 255)
       return false;
   }
@@ -1563,7 +1563,7 @@ nsStyleImage::UntrackImage(nsPresContext* aContext)
   // Unregister the image with the document
   nsIDocument* doc = aContext->Document();
   if (doc)
-    doc->RemoveImage(mImage);
+    doc->RemoveImage(mImage, nsIDocument::REQUEST_DISCARD);
 
   // Mark state
 #ifdef DEBUG
@@ -1609,8 +1609,8 @@ nsStyleImage::SetCropRect(nsStyleSides* aCropRect)
   }
 }
 
-static PRInt32
-ConvertToPixelCoord(const nsStyleCoord& aCoord, PRInt32 aPercentScale)
+static int32_t
+ConvertToPixelCoord(const nsStyleCoord& aCoord, int32_t aPercentScale)
 {
   double pixelValue;
   switch (aCoord.GetUnit()) {
@@ -1647,10 +1647,10 @@ nsStyleImage::ComputeActualCropRect(nsIntRect& aActualCropRect,
   if (imageSize.width <= 0 || imageSize.height <= 0)
     return false;
 
-  PRInt32 left   = ConvertToPixelCoord(mCropRect->GetLeft(),   imageSize.width);
-  PRInt32 top    = ConvertToPixelCoord(mCropRect->GetTop(),    imageSize.height);
-  PRInt32 right  = ConvertToPixelCoord(mCropRect->GetRight(),  imageSize.width);
-  PRInt32 bottom = ConvertToPixelCoord(mCropRect->GetBottom(), imageSize.height);
+  int32_t left   = ConvertToPixelCoord(mCropRect->GetLeft(),   imageSize.width);
+  int32_t top    = ConvertToPixelCoord(mCropRect->GetTop(),    imageSize.height);
+  int32_t right  = ConvertToPixelCoord(mCropRect->GetRight(),  imageSize.width);
+  int32_t bottom = ConvertToPixelCoord(mCropRect->GetBottom(), imageSize.height);
 
   // IntersectRect() returns an empty rect if we get negative width or height
   nsIntRect cropRect(left, top, right - left, bottom - top);
@@ -1717,7 +1717,7 @@ nsStyleImage::IsComplete() const
       return true;
     case eStyleImageType_Image:
     {
-      PRUint32 status = imgIRequest::STATUS_ERROR;
+      uint32_t status = imgIRequest::STATUS_ERROR;
       return NS_SUCCEEDED(mImage->GetImageStatus(&status)) &&
              (status & imgIRequest::STATUS_SIZE_AVAILABLE) &&
              (status & imgIRequest::STATUS_FRAME_COMPLETE);
@@ -1791,7 +1791,7 @@ nsStyleBackground::nsStyleBackground(const nsStyleBackground& aSource)
 {
   MOZ_COUNT_CTOR(nsStyleBackground);
   // If the deep copy of mLayers failed, truncate the counts.
-  PRUint32 count = mLayers.Length();
+  uint32_t count = mLayers.Length();
   if (count != aSource.mLayers.Length()) {
     NS_WARNING("truncating counts due to out-of-memory");
     mAttachmentCount = NS_MAX(mAttachmentCount, count);
@@ -1813,7 +1813,7 @@ void
 nsStyleBackground::Destroy(nsPresContext* aContext)
 {
   // Untrack all the images stored in our layers
-  for (PRUint32 i = 0; i < mImageCount; ++i)
+  for (uint32_t i = 0; i < mImageCount; ++i)
     mLayers[i].UntrackImages(aContext);
 
   this->~nsStyleBackground();
@@ -2047,7 +2047,7 @@ nsStyleBackground::Layer::operator==(const Layer& aOther) const
 // --------------------
 // nsStyleDisplay
 //
-void nsTimingFunction::AssignFromKeyword(PRInt32 aTimingFunctionType)
+void nsTimingFunction::AssignFromKeyword(int32_t aTimingFunctionType)
 {
   switch (aTimingFunctionType) {
     case NS_STYLE_TRANSITION_TIMING_FUNCTION_STEP_START:
@@ -2276,12 +2276,7 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
    * or remove the view object, and also to handle abs-pos and fixed-pos containers.
    */
   if (HasTransform() != aOther.HasTransform()) {
-    // We do not need to apply nsChangeHint_UpdateTransformLayer since
-    // nsChangeHint_RepaintFrame will forcibly invalidate the frame area and
-    // ensure layers are rebuilt (or removed).
-    NS_UpdateHint(hint, NS_CombineHint(nsChangeHint_AddOrRemoveTransform,
-                          NS_CombineHint(nsChangeHint_UpdateOverflow,
-                                         nsChangeHint_RepaintFrame)));
+    NS_UpdateHint(hint, nsChangeHint_ReconstructFrame);
   }
   else if (HasTransform()) {
     /* Otherwise, if we've kept the property lying around and we already had a
@@ -2299,13 +2294,13 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
 
     const nsChangeHint kUpdateOverflowAndRepaintHint =
       NS_CombineHint(nsChangeHint_UpdateOverflow, nsChangeHint_RepaintFrame);
-    for (PRUint8 index = 0; index < 3; ++index)
+    for (uint8_t index = 0; index < 3; ++index)
       if (mTransformOrigin[index] != aOther.mTransformOrigin[index]) {
         NS_UpdateHint(hint, kUpdateOverflowAndRepaintHint);
         break;
       }
     
-    for (PRUint8 index = 0; index < 2; ++index)
+    for (uint8_t index = 0; index < 2; ++index)
       if (mPerspectiveOrigin[index] != aOther.mPerspectiveOrigin[index]) {
         NS_UpdateHint(hint, kUpdateOverflowAndRepaintHint);
         break;
@@ -2344,8 +2339,7 @@ nsChangeHint nsStyleDisplay::MaxDifference()
   return nsChangeHint(NS_STYLE_HINT_FRAMECHANGE |
                       nsChangeHint_UpdateOpacityLayer |
                       nsChangeHint_UpdateTransformLayer |
-                      nsChangeHint_UpdateOverflow |
-                      nsChangeHint_AddOrRemoveTransform);
+                      nsChangeHint_UpdateOverflow);
 }
 #endif
 
@@ -2356,7 +2350,7 @@ nsChangeHint nsStyleDisplay::MaxDifference()
 nsStyleVisibility::nsStyleVisibility(nsPresContext* aPresContext)
 {
   MOZ_COUNT_CTOR(nsStyleVisibility);
-  PRUint32 bidiOptions = aPresContext->GetBidi();
+  uint32_t bidiOptions = aPresContext->GetBidi();
   if (GET_BIDI_OPTION_DIRECTION(bidiOptions) == IBMBIDI_TEXTDIRECTION_RTL)
     mDirection = NS_STYLE_DIRECTION_RTL;
   else
@@ -2492,7 +2486,7 @@ nsStyleContentData::UntrackImage(nsPresContext* aContext)
   // Unregister the image with the document
   nsIDocument* doc = aContext->Document();
   if (doc)
-    doc->RemoveImage(mContent.mImage);
+    doc->RemoveImage(mContent.mImage, nsIDocument::REQUEST_DISCARD);
 
   // Mark state
 #ifdef DEBUG
@@ -2530,7 +2524,7 @@ void
 nsStyleContent::Destroy(nsPresContext* aContext)
 {
   // Unregister any images we might have with the document.
-  for (PRUint32 i = 0; i < mContentCount; ++i) {
+  for (uint32_t i = 0; i < mContentCount; ++i) {
     if ((mContents[i].mType == eStyleContentType_Image) &&
         mContents[i].mContent.mImage) {
       mContents[i].UntrackImage(aContext);
@@ -2554,7 +2548,7 @@ nsStyleContent::nsStyleContent(const nsStyleContent& aSource)
   MOZ_COUNT_CTOR(nsStyleContent);
   mMarkerOffset = aSource.mMarkerOffset;
 
-  PRUint32 index;
+  uint32_t index;
   if (NS_SUCCEEDED(AllocateContents(aSource.ContentCount()))) {
     for (index = 0; index < mContentCount; index++) {
       ContentAt(index) = aSource.ContentAt(index);
@@ -2598,7 +2592,7 @@ nsChangeHint nsStyleContent::CalcDifference(const nsStyleContent& aOther) const
     return NS_STYLE_HINT_FRAMECHANGE;
   }
 
-  PRUint32 ix = mContentCount;
+  uint32_t ix = mContentCount;
   while (0 < ix--) {
     if (mContents[ix] != aOther.mContents[ix]) {
       // Unfortunately we need to reframe here; a simple reflow
@@ -2635,7 +2629,7 @@ nsChangeHint nsStyleContent::MaxDifference()
 }
 #endif
 
-nsresult nsStyleContent::AllocateContents(PRUint32 aCount)
+nsresult nsStyleContent::AllocateContents(uint32_t aCount)
 {
   // We need to run the destructors of the elements of mContents, so we
   // delete and reallocate even if aCount == mContentCount.  (If
@@ -2704,8 +2698,8 @@ void
 nsStyleQuotes::CopyFrom(const nsStyleQuotes& aSource)
 {
   if (NS_SUCCEEDED(AllocateQuotes(aSource.QuotesCount()))) {
-    PRUint32 count = (mQuotesCount * 2);
-    for (PRUint32 index = 0; index < count; index += 2) {
+    uint32_t count = (mQuotesCount * 2);
+    for (uint32_t index = 0; index < count; index += 2) {
       aSource.GetQuotesAt(index, mQuotes[index], mQuotes[index + 1]);
     }
   }
@@ -2716,7 +2710,7 @@ nsChangeHint nsStyleQuotes::CalcDifference(const nsStyleQuotes& aOther) const
   // If the quotes implementation is ever going to change we might not need
   // a framechange here and a reflow should be sufficient.  See bug 35768.
   if (mQuotesCount == aOther.mQuotesCount) {
-    PRUint32 ix = (mQuotesCount * 2);
+    uint32_t ix = (mQuotesCount * 2);
     while (0 < ix--) {
       if (mQuotes[ix] != aOther.mQuotes[ix]) {
         return NS_STYLE_HINT_FRAMECHANGE;
@@ -2772,8 +2766,8 @@ nsChangeHint nsStyleTextReset::CalcDifference(const nsStyleTextReset& aOther) co
       return NS_STYLE_HINT_REFLOW;
     }
 
-    PRUint8 lineStyle = GetDecorationStyle();
-    PRUint8 otherLineStyle = aOther.GetDecorationStyle();
+    uint8_t lineStyle = GetDecorationStyle();
+    uint8_t otherLineStyle = aOther.GetDecorationStyle();
     if (mTextDecorationLine != aOther.mTextDecorationLine ||
         lineStyle != otherLineStyle) {
       // Reflow for decoration line style changes only to or from double or
@@ -2828,7 +2822,7 @@ CalcShadowDifference(nsCSSShadowArray* lhs,
   if (!lhs || !rhs || lhs->Length() != rhs->Length())
     return NS_STYLE_HINT_REFLOW;
 
-  for (PRUint32 i = 0; i < lhs->Length(); ++i) {
+  for (uint32_t i = 0; i < lhs->Length(); ++i) {
     if (*lhs->ShadowAt(i) != *rhs->ShadowAt(i))
       return NS_STYLE_HINT_REFLOW;
   }
@@ -3025,7 +3019,7 @@ nsStyleUserInterface::CopyCursorArrayFrom(const nsStyleUserInterface& aSource)
     mCursorArray = new nsCursorImage[aSource.mCursorArrayLength];
     if (mCursorArray) {
       mCursorArrayLength = aSource.mCursorArrayLength;
-      for (PRUint32 i = 0; i < mCursorArrayLength; ++i)
+      for (uint32_t i = 0; i < mCursorArrayLength; ++i)
         mCursorArray[i] = aSource.mCursorArray[i];
     }
   }

@@ -144,9 +144,7 @@ GetDoubleWrappedJSObject(XPCCallContext& ccx, XPCWrappedNative* wrapper)
             jsid id = ccx.GetRuntime()->
                     GetStringID(XPCJSRuntime::IDX_WRAPPED_JSOBJECT);
 
-            JSAutoEnterCompartment ac;
-            if (!ac.enter(ccx, mainObj))
-                return NULL;
+            JSAutoCompartment ac(ccx, mainObj);
 
             jsval val;
             if (JS_GetPropertyById(ccx, mainObj, id, &val) &&
@@ -556,17 +554,17 @@ XPC_WN_Shared_Enumerate(JSContext *cx, JSHandleObject obj)
     XPCNativeSet* protoSet = wrapper->HasProto() ?
                                 wrapper->GetProto()->GetSet() : nullptr;
 
-    PRUint16 interface_count = set->GetInterfaceCount();
+    uint16_t interface_count = set->GetInterfaceCount();
     XPCNativeInterface** interfaceArray = set->GetInterfaceArray();
-    for (PRUint16 i = 0; i < interface_count; i++) {
+    for (uint16_t i = 0; i < interface_count; i++) {
         XPCNativeInterface* iface = interfaceArray[i];
-        PRUint16 member_count = iface->GetMemberCount();
-        for (PRUint16 k = 0; k < member_count; k++) {
+        uint16_t member_count = iface->GetMemberCount();
+        for (uint16_t k = 0; k < member_count; k++) {
             XPCNativeMember* member = iface->GetMemberAt(k);
             jsid name = member->GetName();
 
             // Skip if this member is going to come from the proto.
-            PRUint16 index;
+            uint16_t index;
             if (protoSet &&
                 protoSet->FindMember(name, nullptr, &index) && index == i)
                 continue;
@@ -580,7 +578,7 @@ XPC_WN_Shared_Enumerate(JSContext *cx, JSHandleObject obj)
 /***************************************************************************/
 
 #ifdef DEBUG_slimwrappers
-static PRUint32 sFinalizedSlimWrappers;
+static uint32_t sFinalizedSlimWrappers;
 #endif
 
 enum WNHelperType {
@@ -1554,15 +1552,14 @@ XPC_WN_Shared_Proto_Enumerate(JSContext *cx, JSHandleObject obj)
     XPCCallContext ccx(JS_CALLER, cx);
     if (!ccx.IsValid())
         return false;
-    ccx.SetScopeForNewJSObjects(obj);
 
-    PRUint16 interface_count = set->GetInterfaceCount();
+    uint16_t interface_count = set->GetInterfaceCount();
     XPCNativeInterface** interfaceArray = set->GetInterfaceArray();
-    for (PRUint16 i = 0; i < interface_count; i++) {
+    for (uint16_t i = 0; i < interface_count; i++) {
         XPCNativeInterface* iface = interfaceArray[i];
-        PRUint16 member_count = iface->GetMemberCount();
+        uint16_t member_count = iface->GetMemberCount();
 
-        for (PRUint16 k = 0; k < member_count; k++) {
+        for (uint16_t k = 0; k < member_count; k++) {
             if (!xpc_ForcePropertyResolve(cx, obj, iface->GetMemberAt(k)->GetName()))
                 return false;
         }
@@ -1607,7 +1604,6 @@ XPC_WN_ModsAllowed_Proto_Resolve(JSContext *cx, JSHandleObject obj, JSHandleId i
     XPCCallContext ccx(JS_CALLER, cx);
     if (!ccx.IsValid())
         return false;
-    ccx.SetScopeForNewJSObjects(obj);
 
     XPCNativeScriptableInfo* si = self->GetScriptableInfo();
     unsigned enumFlag = (si && si->GetFlags().DontEnumStaticProps()) ?
@@ -1688,7 +1684,6 @@ XPC_WN_OnlyIWrite_Proto_AddPropertyStub(JSContext *cx, JSHandleObject obj, JSHan
     XPCCallContext ccx(JS_CALLER, cx);
     if (!ccx.IsValid())
         return false;
-    ccx.SetScopeForNewJSObjects(obj);
 
     // Allow XPConnect to add the property only
     if (ccx.GetResolveName() == id)
@@ -1719,7 +1714,6 @@ XPC_WN_NoMods_Proto_Resolve(JSContext *cx, JSHandleObject obj, JSHandleId id)
     XPCCallContext ccx(JS_CALLER, cx);
     if (!ccx.IsValid())
         return false;
-    ccx.SetScopeForNewJSObjects(obj);
 
     XPCNativeScriptableInfo* si = self->GetScriptableInfo();
     unsigned enumFlag = (si && si->GetFlags().DontEnumStaticProps()) ?
@@ -1800,8 +1794,8 @@ XPC_WN_TearOff_Enumerate(JSContext *cx, JSHandleObject obj)
     if (!to || nullptr == (iface = to->GetInterface()))
         return Throw(NS_ERROR_XPC_BAD_OP_ON_WN_PROTO, cx);
 
-    PRUint16 member_count = iface->GetMemberCount();
-    for (PRUint16 k = 0; k < member_count; k++) {
+    uint16_t member_count = iface->GetMemberCount();
+    for (uint16_t k = 0; k < member_count; k++) {
         if (!xpc_ForcePropertyResolve(cx, obj, iface->GetMemberAt(k)->GetName()))
             return false;
     }

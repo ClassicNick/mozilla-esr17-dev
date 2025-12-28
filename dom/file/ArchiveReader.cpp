@@ -16,6 +16,8 @@
 #include "nsIURI.h"
 #include "nsNetUtil.h"
 
+#include "mozilla/Preferences.h"
+
 USING_FILE_NAMESPACE
 
 ArchiveReader::ArchiveReader()
@@ -33,14 +35,24 @@ ArchiveReader::~ArchiveReader()
   nsLayoutStatics::Release();
 }
 
+bool
+ArchiveReader::PrefEnabled()
+{
+  return Preferences::GetBool("dom.archivereader.enabled", true);
+}
+
 NS_IMETHODIMP
 ArchiveReader::Initialize(nsISupports* aOwner,
                           JSContext* aCx,
                           JSObject* aObj,
-                          PRUint32 aArgc,
+                          uint32_t aArgc,
                           JS::Value* aArgv)
 {
   NS_ENSURE_TRUE(aArgc > 0, NS_ERROR_UNEXPECTED);
+
+  if (!PrefEnabled()) {
+    return NS_ERROR_UNEXPECTED;
+  }
 
   // We expect to get a Blob object
   if (!aArgv[0].isObject()) {
@@ -100,7 +112,7 @@ ArchiveReader::GetInputStream(nsIInputStream** aInputStream)
 }
 
 nsresult
-ArchiveReader::GetSize(PRUint64* aSize)
+ArchiveReader::GetSize(uint64_t* aSize)
 {
   nsresult rv = mBlob->GetSize(aSize);
   NS_ENSURE_SUCCESS(rv, rv);
@@ -145,7 +157,7 @@ ArchiveReader::Ready(nsTArray<nsCOMPtr<nsIDOMFile> >& aFileList,
   mData.status = aStatus;
 
   // Propagate the results:
-  for (PRUint32 index = 0; index < mRequests.Length(); ++index) {
+  for (uint32_t index = 0; index < mRequests.Length(); ++index) {
     nsRefPtr<ArchiveRequest> request = mRequests[index];
     RequestReady(request);
   }
@@ -201,7 +213,7 @@ NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN(ArchiveReader)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE_NSCOMPTR(mWindow)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE_NSTARRAY_OF_NSCOMPTR(mData.fileList)
 
-  for (PRUint32 i = 0; i < tmp->mRequests.Length(); i++) {
+  for (uint32_t i = 0; i < tmp->mRequests.Length(); i++) {
     NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(cb, "mRequests[i]");
     cb.NoteXPCOMChild(static_cast<nsIDOMArchiveRequest*>(tmp->mRequests[i].get()));
   }

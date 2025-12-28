@@ -135,6 +135,9 @@ public:
   void PrepareForDrawing(cairo_t* aContext, const Path* aPath = nullptr);
 
 private: // methods
+  // Init cairo surface without doing a cairo_surface_reference() call.
+  bool InitAlreadyReferenced(cairo_surface_t* aSurface, const IntSize& aSize);
+
   enum DrawPatternType { DRAW_FILL, DRAW_STROKE };
   void DrawPattern(const Pattern& aPattern,
                    const StrokeOptions& aStrokeOptions,
@@ -163,7 +166,12 @@ private: // data
   cairo_surface_t* mSurface;
   IntSize mSize;
   std::vector<SourceSurfaceCairo*> mSnapshots;
-  mutable RefPtr<CairoPathContext> mPathObserver;
+
+  // It is safe to use a regular pointer here because the CairoPathContext will
+  // deregister itself on destruction. Using a RefPtr would extend the life-
+  // span of the CairoPathContext. This causes a problem when
+  // PathBuilderCairo.Finish()
+  mutable CairoPathContext* mPathObserver;
 };
 
 }

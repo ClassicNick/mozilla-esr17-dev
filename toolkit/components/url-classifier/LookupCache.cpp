@@ -1,41 +1,7 @@
 //* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
-/* ***** BEGIN LICENSE BLOCK *****
- * Version: MPL 1.1/GPL 2.0/LGPL 2.1
- *
- * The contents of this file are subject to the Mozilla Public License Version
- * 1.1 (the "License"); you may not use this file except in compliance with
- * the License. You may obtain a copy of the License at
- * http://www.mozilla.org/MPL/
- *
- * Software distributed under the License is distributed on an "AS IS" basis,
- * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
- * for the specific language governing rights and limitations under the
- * License.
- *
- * The Original Code is Url Classifier code
- *
- * The Initial Developer of the Original Code is
- * the Mozilla Foundation.
- * Portions created by the Initial Developer are Copyright (C) 2011
- * the Initial Developer. All Rights Reserved.
- *
- * Contributor(s):
- *   Dave Camp <dcamp@mozilla.com>
- *   Gian-Carlo Pascutto <gpascutto@mozilla.com>
- *
- * Alternatively, the contents of this file may be used under the terms of
- * either the GNU General Public License Version 2 or later (the "GPL"), or
- * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
- * in which case the provisions of the GPL or the LGPL are applicable instead
- * of those above. If you wish to allow use of your version of this file only
- * under the terms of either the GPL or the LGPL, and not to allow others to
- * use your version of this file under the terms of the MPL, indicate your
- * decision by deleting the provisions above and replace them with the notice
- * and other provisions required by the GPL or the LGPL. If you do not delete
- * the provisions above, a recipient may use your version of this file under
- * the terms of any one of the MPL, the GPL or the LGPL.
- *
- * ***** END LICENSE BLOCK ***** */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "LookupCache.h"
 #include "HashStore.h"
@@ -80,7 +46,7 @@ namespace mozilla {
 namespace safebrowsing {
 
 const uint32 LOOKUPCACHE_MAGIC = 0x1231af3e;
-const uint32 CURRENT_VERSION = 1;
+const uint32 CURRENT_VERSION = 2;
 
 LookupCache::LookupCache(const nsACString& aTableName, nsIFile* aStoreDir,
                          bool aPerClientRandomize)
@@ -88,7 +54,11 @@ LookupCache::LookupCache(const nsACString& aTableName, nsIFile* aStoreDir,
   , mPerClientRandomize(aPerClientRandomize)
   , mTableName(aTableName)
   , mStoreDirectory(aStoreDir)
+  , mTestTable(false)
 {
+  if (mTableName.RFind(NS_LITERAL_CSTRING("-simple")) != kNotFound) {
+    mTestTable = true;
+  }
 }
 
 nsresult
@@ -116,7 +86,8 @@ LookupCache::Open()
   rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(CACHE_SUFFIX));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  rv = NS_NewLocalFileInputStream(getter_AddRefs(mInputStream), storeFile,
+  nsCOMPtr<nsIInputStream> inputStream;
+  rv = NS_NewLocalFileInputStream(getter_AddRefs(inputStream), storeFile,
                                   PR_RDONLY);
 
   if (NS_FAILED(rv) && rv != NS_ERROR_FILE_NOT_FOUND) {
@@ -125,23 +96,33 @@ LookupCache::Open()
   }
 
   if (rv == NS_ERROR_FILE_NOT_FOUND) {
-    Clear();
-    UpdateHeader();
-    return NS_OK;
+    // Simply lacking a .cache file is a recoverable error,
+    // as unlike the .pset/.sbstore files it is a pure cache.
+    // Just create a new empty one.
+    ClearCompleteCache();
+  } else {
+    // Read in the .cache file
+    rv = ReadHeader(inputStream);
+    NS_ENSURE_SUCCESS(rv, rv);
+    LOG(("ReadCompletions"));
+    rv = ReadCompletions(inputStream);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    rv = inputStream->Close();
+    NS_ENSURE_SUCCESS(rv, rv);
   }
-
-  rv = ReadHeader();
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  LOG(("ReadCompletions"));
-  rv = ReadCompletions();
-  NS_ENSURE_SUCCESS(rv, rv);
 
   LOG(("Loading PrefixSet"));
   rv = LoadPrefixSet();
   NS_ENSURE_SUCCESS(rv, rv);
 
   return NS_OK;
+}
+
+nsresult
+LookupCache::UpdateDirHandle(nsIFile* aStoreDirectory)
+{
+  return aStoreDirectory->Clone(getter_AddRefs(mStoreDirectory));
 }
 
 nsresult
@@ -166,7 +147,7 @@ LookupCache::Reset()
   rv = prefixsetFile->Remove(false);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  Clear();
+  ClearAll();
 
   return NS_OK;
 }
@@ -177,7 +158,7 @@ LookupCache::Build(AddPrefixArray& aAddPrefixes,
                    AddCompleteArray& aAddCompletes)
 {
   Telemetry::Accumulate(Telemetry::URLCLASSIFIER_LC_COMPLETIONS,
-                        static_cast<PRUint32>(aAddCompletes.Length()));
+                        static_cast<uint32_t>(aAddCompletes.Length()));
 
   mCompletions.Clear();
   mCompletions.SetCapacity(aAddCompletes.Length());
@@ -188,7 +169,7 @@ LookupCache::Build(AddPrefixArray& aAddPrefixes,
   mCompletions.Sort();
 
   Telemetry::Accumulate(Telemetry::URLCLASSIFIER_LC_PREFIXES,
-                        static_cast<PRUint32>(aAddPrefixes.Length()));
+                        static_cast<uint32_t>(aAddPrefixes.Length()));
 
   nsresult rv = ConstructPrefixSet(aAddPrefixes);
   NS_ENSURE_SUCCESS(rv, rv);
@@ -215,23 +196,15 @@ LookupCache::Dump()
 nsresult
 LookupCache::Has(const Completion& aCompletion,
                  const Completion& aHostkey,
-                 const PRUint32 aHashKey,
+                 const uint32_t aHashKey,
                  bool* aHas, bool* aComplete,
                  Prefix* aOrigPrefix)
 {
   *aHas = *aComplete = false;
 
-  // check completion store first
-  if (mCompletions.BinaryIndexOf(aCompletion) != nsTArray<Completion>::NoIndex) {
-    LOG(("Complete in %s", mTableName.get()));
-    *aComplete = true;
-    *aHas = true;
-    return NS_OK;
-  }
-
-  PRUint32 prefix = aCompletion.ToUint32();
-  PRUint32 hostkey = aHostkey.ToUint32();
-  PRUint32 codedkey;
+  uint32_t prefix = aCompletion.ToUint32();
+  uint32_t hostkey = aHostkey.ToUint32();
+  uint32_t codedkey;
   nsresult rv = KeyedHash(prefix, hostkey, aHashKey, &codedkey, !mPerClientRandomize);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -245,8 +218,14 @@ LookupCache::Has(const Completion& aCompletion,
 
   LOG(("Probe in %s: %X, found %d", mTableName.get(), prefix, found));
 
-  if (found) {
-    *aHas = true;
+  if (found || mTestTable) {
+    *aHas = found;
+    // check completion store
+    if (mCompletions.BinaryIndexOf(aCompletion) != nsTArray<Completion>::NoIndex) {
+      LOG(("Complete in %s", mTableName.get()));
+      *aHas = true;
+      *aComplete = true;
+    }
   }
 
   return NS_OK;
@@ -261,13 +240,6 @@ LookupCache::WriteFile()
   rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(CACHE_SUFFIX));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  // Need to close the inputstream here *before* rewriting its file.
-  // Windows will fail if we don't.
-  if (mInputStream) {
-    rv = mInputStream->Close();
-    NS_ENSURE_SUCCESS(rv, rv);
-  }
-
   nsCOMPtr<nsIOutputStream> out;
   rv = NS_NewSafeLocalFileOutputStream(getter_AddRefs(out), storeFile,
                                        PR_WRONLY | PR_TRUNCATE | PR_CREATE_FILE);
@@ -276,7 +248,7 @@ LookupCache::WriteFile()
   UpdateHeader();
   LOG(("Writing %d completions", mHeader.numCompletions));
 
-  PRUint32 written;
+  uint32_t written;
   rv = out->Write(reinterpret_cast<char*>(&mHeader), sizeof(mHeader), &written);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -288,11 +260,6 @@ LookupCache::WriteFile()
   NS_ENSURE_SUCCESS(rv, rv);
 
   rv = EnsureSizeConsistent();
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  // Reopen the file now that we've rewritten it.
-  rv = NS_NewLocalFileInputStream(getter_AddRefs(mInputStream), storeFile,
-                                  PR_RDONLY);
   NS_ENSURE_SUCCESS(rv, rv);
 
   nsCOMPtr<nsIFile> psFile;
@@ -309,11 +276,18 @@ LookupCache::WriteFile()
 }
 
 void
-LookupCache::Clear()
+LookupCache::ClearAll()
 {
-  mCompletions.Clear();
+  ClearCompleteCache();
   mPrefixSet->SetPrefixes(nullptr, 0);
   mPrimed = false;
+}
+
+void
+LookupCache::ClearCompleteCache()
+{
+  mCompletions.Clear();
+  UpdateHeader();
 }
 
 void
@@ -333,7 +307,7 @@ LookupCache::EnsureSizeConsistent()
   rv = storeFile->AppendNative(mTableName + NS_LITERAL_CSTRING(CACHE_SUFFIX));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  PRInt64 fileSize;
+  int64_t fileSize;
   rv = storeFile->GetFileSize(&fileSize);
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -341,7 +315,7 @@ LookupCache::EnsureSizeConsistent()
     return NS_ERROR_FAILURE;
   }
 
-  PRInt64 expectedSize = sizeof(mHeader)
+  int64_t expectedSize = sizeof(mHeader)
                         + mHeader.numCompletions*sizeof(Completion);
   if (expectedSize != fileSize) {
     NS_WARNING("File length does not match. Probably corrupted.");
@@ -353,20 +327,19 @@ LookupCache::EnsureSizeConsistent()
 }
 
 nsresult
-LookupCache::ReadHeader()
+LookupCache::ReadHeader(nsIInputStream* aInputStream)
 {
-  if (!mInputStream) {
-    Clear();
-    UpdateHeader();
+  if (!aInputStream) {
+    ClearCompleteCache();
     return NS_OK;
   }
 
-  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(mInputStream);
+  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(aInputStream);
   nsresult rv = seekable->Seek(nsISeekableStream::NS_SEEK_SET, 0);
   NS_ENSURE_SUCCESS(rv, rv);
 
   void *buffer = &mHeader;
-  rv = NS_ReadInputStreamToBuffer(mInputStream,
+  rv = NS_ReadInputStreamToBuffer(aInputStream,
                                   &buffer,
                                   sizeof(Header));
   NS_ENSURE_SUCCESS(rv, rv);
@@ -385,18 +358,18 @@ LookupCache::ReadHeader()
 }
 
 nsresult
-LookupCache::ReadCompletions()
+LookupCache::ReadCompletions(nsIInputStream* aInputStream)
 {
   if (!mHeader.numCompletions) {
     mCompletions.Clear();
     return NS_OK;
   }
 
-  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(mInputStream);
+  nsCOMPtr<nsISeekableStream> seekable = do_QueryInterface(aInputStream);
   nsresult rv = seekable->Seek(nsISeekableStream::NS_SEEK_SET, sizeof(Header));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  rv = ReadTArray(mInputStream, &mCompletions, mHeader.numCompletions);
+  rv = ReadTArray(aInputStream, &mCompletions, mHeader.numCompletions);
   NS_ENSURE_SUCCESS(rv, rv);
 
   LOG(("Read %d completions", mCompletions.Length()));
@@ -409,7 +382,7 @@ LookupCache::IsCanonicalizedIP(const nsACString& aHost)
 {
   // The canonicalization process will have left IP addresses in dotted
   // decimal with no surprises.
-  PRUint32 i1, i2, i3, i4;
+  uint32_t i1, i2, i3, i4;
   char c;
   if (PR_sscanf(PromiseFlatCString(aHost).get(), "%u.%u.%u.%u%c",
                 &i1, &i2, &i3, &i4, &c) == 4) {
@@ -448,7 +421,7 @@ LookupCache::GetKey(const nsACString& aSpec,
   if (hostComponents.Length() < 2)
     return NS_ERROR_FAILURE;
 
-  PRInt32 last = PRInt32(hostComponents.Length()) - 1;
+  int32_t last = int32_t(hostComponents.Length()) - 1;
   nsCAutoString lookupHost;
 
   if (hostComponents.Length() > 2) {
@@ -553,8 +526,8 @@ LookupCache::GetLookupFragments(const nsACString& aSpec,
   // Check an empty path (for whole-domain blacklist entries)
   paths.AppendElement(EmptyCString());
 
-  for (PRUint32 hostIndex = 0; hostIndex < hosts.Length(); hostIndex++) {
-    for (PRUint32 pathIndex = 0; pathIndex < paths.Length(); pathIndex++) {
+  for (uint32_t hostIndex = 0; hostIndex < hosts.Length(); hostIndex++) {
+    for (uint32_t pathIndex = 0; pathIndex < paths.Length(); pathIndex++) {
       nsCString key;
       key.Assign(hosts[hostIndex]);
       key.Append('/');
@@ -602,7 +575,7 @@ LookupCache::GetHostKeys(const nsACString& aSpec,
   }
 
   // First check with two domain components
-  PRInt32 last = PRInt32(hostComponents.Length()) - 1;
+  int32_t last = int32_t(hostComponents.Length()) - 1;
   nsCString *lookupHost = aHostKeys->AppendElement();
   if (!lookupHost)
     return NS_ERROR_OUT_OF_MEMORY;
@@ -630,8 +603,8 @@ LookupCache::GetHostKeys(const nsACString& aSpec,
    ensuring any collisions happens at a different points for
    different users.
 */
-/* static */ nsresult LookupCache::KeyedHash(PRUint32 aPref, PRUint32 aHostKey,
-                                             PRUint32 aUserKey, PRUint32* aOut,
+/* static */ nsresult LookupCache::KeyedHash(uint32_t aPref, uint32_t aHostKey,
+                                             uint32_t aUserKey, uint32_t* aOut,
                                              bool aPassthrough)
 {
   /* Do not do any processing in passthrough mode. */
@@ -645,19 +618,19 @@ LookupCache::GetHostKeys(const nsACString& aSpec,
      http://code.google.com/p/smhasher/source/browse/trunk/MurmurHash3.cpp
      for nblocks = 2
   */
-  PRUint32 c1 = 0xCC9E2D51;
-  PRUint32 c2 = 0x1B873593;
-  PRUint32 c3 = 0xE6546B64;
-  PRUint32 c4 = 0x85EBCA6B;
-  PRUint32 c5 = 0xC2B2AE35;
-  PRUint32 h1 = aPref; // seed
-  PRUint32 k1;
-  PRUint32 karr[2];
+  uint32_t c1 = 0xCC9E2D51;
+  uint32_t c2 = 0x1B873593;
+  uint32_t c3 = 0xE6546B64;
+  uint32_t c4 = 0x85EBCA6B;
+  uint32_t c5 = 0xC2B2AE35;
+  uint32_t h1 = aPref; // seed
+  uint32_t k1;
+  uint32_t karr[2];
 
   karr[0] = aHostKey;
   karr[1] = aUserKey;
 
-  for (PRUint32 i = 0; i < 2; i++) {
+  for (uint32_t i = 0; i < 2; i++) {
     k1 = karr[i];
     k1 *= c1;
     k1 = (k1 << 15) | (k1 >> (32-15));
@@ -712,7 +685,7 @@ LookupCache::ConstructPrefixSet(AddPrefixArray& aAddPrefixes)
 {
   Telemetry::AutoTimer<Telemetry::URLCLASSIFIER_PS_CONSTRUCT_TIME> timer;
 
-  nsTArray<PRUint32> array;
+  nsTArray<uint32_t> array;
   array.SetCapacity(aAddPrefixes.Length());
 
   for (uint32 i = 0; i < aAddPrefixes.Length(); i++) {
@@ -732,7 +705,7 @@ LookupCache::ConstructPrefixSet(AddPrefixArray& aAddPrefixes)
   }
 
 #ifdef DEBUG
-  PRUint32 size;
+  uint32_t size;
   size = mPrefixSet->SizeOfIncludingThis(moz_malloc_size_of);
   LOG(("SB tree done, size = %d bytes\n", size));
 #endif
@@ -763,16 +736,20 @@ LookupCache::LoadPrefixSet()
   if (exists) {
     LOG(("stored PrefixSet exists, loading from disk"));
     rv = mPrefixSet->LoadFromFile(psFile);
-  }
-  if (!exists || NS_FAILED(rv)) {
-    LOG(("no (usable) stored PrefixSet found"));
-  } else {
+    if (NS_FAILED(rv)) {
+      if (rv == NS_ERROR_FILE_CORRUPTED) {
+        Reset();
+      }
+      return rv;
+    }
     mPrimed = true;
+  } else {
+    LOG(("no (usable) stored PrefixSet found"));
   }
 
 #ifdef DEBUG
   if (mPrimed) {
-    PRUint32 size = mPrefixSet->SizeOfIncludingThis(moz_malloc_size_of);
+    uint32_t size = mPrefixSet->SizeOfIncludingThis(moz_malloc_size_of);
     LOG(("SB tree done, size = %d bytes\n", size));
   }
 #endif
@@ -781,15 +758,15 @@ LookupCache::LoadPrefixSet()
 }
 
 nsresult
-LookupCache::GetPrefixes(nsTArray<PRUint32>* aAddPrefixes)
+LookupCache::GetPrefixes(nsTArray<uint32_t>* aAddPrefixes)
 {
   if (!mPrimed) {
     // This can happen if its a new table, so no error.
     LOG(("GetPrefixes from empty LookupCache"));
     return NS_OK;
   }
-  PRUint32 cnt;
-  PRUint32 *arr;
+  uint32_t cnt;
+  uint32_t *arr;
   nsresult rv = mPrefixSet->GetPrefixes(&cnt, &arr);
   NS_ENSURE_SUCCESS(rv, rv);
   if (!aAddPrefixes->AppendElements(arr, cnt))

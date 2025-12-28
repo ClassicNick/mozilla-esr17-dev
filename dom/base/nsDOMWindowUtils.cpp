@@ -133,8 +133,12 @@ nsDOMWindowUtils::GetPresContext()
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetImageAnimationMode(PRUint16 *aMode)
+nsDOMWindowUtils::GetImageAnimationMode(uint16_t *aMode)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(aMode);
   *aMode = 0;
   nsPresContext* presContext = GetPresContext();
@@ -146,8 +150,12 @@ nsDOMWindowUtils::GetImageAnimationMode(PRUint16 *aMode)
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SetImageAnimationMode(PRUint16 aMode)
+nsDOMWindowUtils::SetImageAnimationMode(uint16_t aMode)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsPresContext* presContext = GetPresContext();
   if (presContext) {
     presContext->SetImageAnimationMode(aMode);
@@ -197,8 +205,12 @@ nsDOMWindowUtils::GetDocumentMetadata(const nsAString& aName,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::Redraw(PRUint32 aCount, PRUint32 *aDurationOut)
+nsDOMWindowUtils::Redraw(uint32_t aCount, uint32_t *aDurationOut)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   if (aCount == 0)
     aCount = 1;
 
@@ -210,7 +222,7 @@ nsDOMWindowUtils::Redraw(PRUint32 aCount, PRUint32 *aDurationOut)
 
       PRIntervalTime iStart = PR_IntervalNow();
 
-      for (PRUint32 i = 0; i < aCount; i++)
+      for (uint32_t i = 0; i < aCount; i++)
         rootFrame->InvalidateWithFlags(r, nsIFrame::INVALIDATE_IMMEDIATE);
 
 #if defined(MOZ_X11) && defined(MOZ_WIDGET_GTK)
@@ -275,7 +287,7 @@ MaybeReflowForInflationScreenWidthChange(nsPresContext *aPresContext)
           if (mudv) {
             nsTArray<nsCOMPtr<nsIMarkupDocumentViewer> > array;
             mudv->AppendSubtree(array);
-            for (PRUint32 i = 0, iEnd = array.Length(); i < iEnd; ++i) {
+            for (uint32_t i = 0, iEnd = array.Length(); i < iEnd; ++i) {
               nsCOMPtr<nsIPresShell> shell;
               nsCOMPtr<nsIContentViewer> cv = do_QueryInterface(array[i]);
               cv->GetPresShell(getter_AddRefs(shell));
@@ -326,12 +338,6 @@ nsDOMWindowUtils::SetDisplayPortForElement(float aXPx, float aYPx,
 
   if (content->GetCurrentDoc() != presShell->GetDocument()) {
     return NS_ERROR_INVALID_ARG;
-  }
-
-  nsRect lastDisplayPort;
-  if (nsLayoutUtils::GetDisplayPort(content, &lastDisplayPort) &&
-      displayport.IsEqualInterior(lastDisplayPort)) {
-    return NS_OK;
   }
 
   content->SetProperty(nsGkAtoms::DisplayPort, new nsRect(displayport),
@@ -431,7 +437,7 @@ nsDOMWindowUtils::GetIsFirstPaint(bool *aIsFirstPaint)
 
 /* static */
 mozilla::widget::Modifiers
-nsDOMWindowUtils::GetWidgetModifiers(PRInt32 aModifiers)
+nsDOMWindowUtils::GetWidgetModifiers(int32_t aModifiers)
 {
   widget::Modifiers result = 0;
   if (aModifiers & nsIDOMWindowUtils::MODIFIER_SHIFT) {
@@ -474,33 +480,33 @@ NS_IMETHODIMP
 nsDOMWindowUtils::SendMouseEvent(const nsAString& aType,
                                  float aX,
                                  float aY,
-                                 PRInt32 aButton,
-                                 PRInt32 aClickCount,
-                                 PRInt32 aModifiers,
+                                 int32_t aButton,
+                                 int32_t aClickCount,
+                                 int32_t aModifiers,
                                  bool aIgnoreRootScrollFrame,
                                  float aPressure,
                                  unsigned short aInputSourceArg)
 {
   return SendMouseEventCommon(aType, aX, aY, aButton, aClickCount, aModifiers,
-                              aIgnoreRootScrollFrame, false, aPressure,
-                              aInputSourceArg);
+                              aIgnoreRootScrollFrame, aPressure,
+                              aInputSourceArg, false);
 }
 
 NS_IMETHODIMP
 nsDOMWindowUtils::SendMouseEventToWindow(const nsAString& aType,
                                          float aX,
                                          float aY,
-                                         PRInt32 aButton,
-                                         PRInt32 aClickCount,
-                                         PRInt32 aModifiers,
+                                         int32_t aButton,
+                                         int32_t aClickCount,
+                                         int32_t aModifiers,
                                          bool aIgnoreRootScrollFrame,
                                          float aPressure,
                                          unsigned short aInputSourceArg)
 {
   SAMPLE_LABEL("nsDOMWindowUtils", "SendMouseEventToWindow");
   return SendMouseEventCommon(aType, aX, aY, aButton, aClickCount, aModifiers,
-                              aIgnoreRootScrollFrame, true, aPressure,
-                              aInputSourceArg);
+                              aIgnoreRootScrollFrame, aPressure,
+                              aInputSourceArg, true);
 }
 
 static nsIntPoint
@@ -517,9 +523,9 @@ NS_IMETHODIMP
 nsDOMWindowUtils::SendMouseEventCommon(const nsAString& aType,
                                        float aX,
                                        float aY,
-                                       PRInt32 aButton,
-                                       PRInt32 aClickCount,
-                                       PRInt32 aModifiers,
+                                       int32_t aButton,
+                                       int32_t aClickCount,
+                                       int32_t aModifiers,
                                        bool aIgnoreRootScrollFrame,
                                        float aPressure,
                                        unsigned short aInputSourceArg,
@@ -535,7 +541,7 @@ nsDOMWindowUtils::SendMouseEventCommon(const nsAString& aType,
   if (!widget)
     return NS_ERROR_FAILURE;
 
-  PRInt32 msg;
+  int32_t msg;
   bool contextMenuKey = false;
   if (aType.EqualsLiteral("mousedown"))
     msg = NS_MOUSE_BUTTON_DOWN;
@@ -600,11 +606,11 @@ nsDOMWindowUtils::SendWheelEvent(float aX,
                                  double aDeltaX,
                                  double aDeltaY,
                                  double aDeltaZ,
-                                 PRUint32 aDeltaMode,
-                                 PRInt32 aModifiers,
-                                 PRInt32 aLineOrPageDeltaX,
-                                 PRInt32 aLineOrPageDeltaY,
-                                 PRUint32 aOptions)
+                                 uint32_t aDeltaMode,
+                                 int32_t aModifiers,
+                                 int32_t aLineOrPageDeltaX,
+                                 int32_t aLineOrPageDeltaY,
+                                 uint32_t aOptions)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -655,15 +661,15 @@ nsDOMWindowUtils::SendWheelEvent(float aX,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::SendTouchEvent(const nsAString& aType,
-                                 PRUint32 *aIdentifiers,
-                                 PRInt32 *aXs,
-                                 PRInt32 *aYs,
-                                 PRUint32 *aRxs,
-                                 PRUint32 *aRys,
+                                 uint32_t *aIdentifiers,
+                                 int32_t *aXs,
+                                 int32_t *aYs,
+                                 uint32_t *aRxs,
+                                 uint32_t *aRys,
                                  float *aRotationAngles,
                                  float *aForces,
-                                 PRUint32 aCount,
-                                 PRInt32 aModifiers,
+                                 uint32_t aCount,
+                                 int32_t aModifiers,
                                  bool aIgnoreRootScrollFrame,
                                  bool *aPreventDefault)
 {
@@ -677,7 +683,7 @@ nsDOMWindowUtils::SendTouchEvent(const nsAString& aType,
   if (!widget) {
     return NS_ERROR_NULL_POINTER;
   }
-  PRInt32 msg;
+  int32_t msg;
   if (aType.EqualsLiteral("touchstart")) {
     msg = NS_TOUCH_START;
   } else if (aType.EqualsLiteral("touchmove")) {
@@ -699,7 +705,7 @@ nsDOMWindowUtils::SendTouchEvent(const nsAString& aType,
     return NS_ERROR_FAILURE;
   }
   event.touches.SetCapacity(aCount);
-  for (PRUint32 i = 0; i < aCount; ++i) {
+  for (uint32_t i = 0; i < aCount; ++i) {
     nsIntPoint pt = ToWidgetPoint(aXs[i], aYs[i], offset, presContext);
     nsCOMPtr<nsIDOMTouch> t(new nsDOMTouch(aIdentifiers[i],
                                            pt,
@@ -717,10 +723,10 @@ nsDOMWindowUtils::SendTouchEvent(const nsAString& aType,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::SendKeyEvent(const nsAString& aType,
-                               PRInt32 aKeyCode,
-                               PRInt32 aCharCode,
-                               PRInt32 aModifiers,
-                               PRUint32 aAdditionalFlags,
+                               int32_t aKeyCode,
+                               int32_t aCharCode,
+                               int32_t aModifiers,
+                               uint32_t aAdditionalFlags,
                                bool* aDefaultActionTaken)
 {
   if (!IsUniversalXPConnectCapable()) {
@@ -732,7 +738,7 @@ nsDOMWindowUtils::SendKeyEvent(const nsAString& aType,
   if (!widget)
     return NS_ERROR_FAILURE;
 
-  PRInt32 msg;
+  int32_t msg;
   if (aType.EqualsLiteral("keydown"))
     msg = NS_KEY_DOWN;
   else if (aType.EqualsLiteral("keyup"))
@@ -753,7 +759,7 @@ nsDOMWindowUtils::SendKeyEvent(const nsAString& aType,
     event.charCode = 0;
   }
 
-  PRUint32 locationFlag = (aAdditionalFlags &
+  uint32_t locationFlag = (aAdditionalFlags &
     (KEY_FLAG_LOCATION_STANDARD | KEY_FLAG_LOCATION_LEFT |
      KEY_FLAG_LOCATION_RIGHT | KEY_FLAG_LOCATION_NUMPAD |
      KEY_FLAG_LOCATION_MOBILE | KEY_FLAG_LOCATION_JOYSTICK));
@@ -830,9 +836,9 @@ nsDOMWindowUtils::SendKeyEvent(const nsAString& aType,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SendNativeKeyEvent(PRInt32 aNativeKeyboardLayout,
-                                     PRInt32 aNativeKeyCode,
-                                     PRInt32 aModifiers,
+nsDOMWindowUtils::SendNativeKeyEvent(int32_t aNativeKeyboardLayout,
+                                     int32_t aNativeKeyCode,
+                                     int32_t aModifiers,
                                      const nsAString& aCharacters,
                                      const nsAString& aUnmodifiedCharacters)
 {
@@ -850,10 +856,10 @@ nsDOMWindowUtils::SendNativeKeyEvent(PRInt32 aNativeKeyboardLayout,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SendNativeMouseEvent(PRInt32 aScreenX,
-                                       PRInt32 aScreenY,
-                                       PRInt32 aNativeMessage,
-                                       PRInt32 aModifierFlags,
+nsDOMWindowUtils::SendNativeMouseEvent(int32_t aScreenX,
+                                       int32_t aScreenY,
+                                       int32_t aNativeMessage,
+                                       int32_t aModifierFlags,
                                        nsIDOMElement* aElement)
 {
   if (!IsUniversalXPConnectCapable()) {
@@ -870,14 +876,14 @@ nsDOMWindowUtils::SendNativeMouseEvent(PRInt32 aScreenX,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SendNativeMouseScrollEvent(PRInt32 aScreenX,
-                                             PRInt32 aScreenY,
-                                             PRUint32 aNativeMessage,
+nsDOMWindowUtils::SendNativeMouseScrollEvent(int32_t aScreenX,
+                                             int32_t aScreenY,
+                                             uint32_t aNativeMessage,
                                              double aDeltaX,
                                              double aDeltaY,
                                              double aDeltaZ,
-                                             PRUint32 aModifierFlags,
-                                             PRUint32 aAdditionalFlags,
+                                             uint32_t aModifierFlags,
+                                             uint32_t aAdditionalFlags,
                                              nsIDOMElement* aElement)
 {
   if (!IsUniversalXPConnectCapable()) {
@@ -991,7 +997,7 @@ nsDOMWindowUtils::Focus(nsIDOMElement* aElement)
 
 NS_IMETHODIMP
 nsDOMWindowUtils::GarbageCollect(nsICycleCollectorListener *aListener,
-                                 PRInt32 aExtraForgetSkippableCalls)
+                                 int32_t aExtraForgetSkippableCalls)
 {
   SAMPLE_LABEL("GC", "GarbageCollect");
   // Always permit this in debug builds.
@@ -1009,7 +1015,7 @@ nsDOMWindowUtils::GarbageCollect(nsICycleCollectorListener *aListener,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::CycleCollect(nsICycleCollectorListener *aListener,
-                               PRInt32 aExtraForgetSkippableCalls)
+                               int32_t aExtraForgetSkippableCalls)
 {
   // Always permit this in debug builds.
 #ifndef DEBUG
@@ -1026,10 +1032,10 @@ NS_IMETHODIMP
 nsDOMWindowUtils::SendSimpleGestureEvent(const nsAString& aType,
                                          float aX,
                                          float aY,
-                                         PRUint32 aDirection,
+                                         uint32_t aDirection,
                                          double aDelta,
-                                         PRInt32 aModifiers,
-                                         PRUint32 aClickCount)
+                                         int32_t aModifiers,
+                                         uint32_t aClickCount)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -1041,7 +1047,7 @@ nsDOMWindowUtils::SendSimpleGestureEvent(const nsAString& aType,
   if (!widget)
     return NS_ERROR_FAILURE;
 
-  PRInt32 msg;
+  int32_t msg;
   if (aType.EqualsLiteral("MozSwipeGesture"))
     msg = NS_SIMPLE_GESTURE_SWIPE;
   else if (aType.EqualsLiteral("MozMagnifyGestureStart"))
@@ -1086,6 +1092,10 @@ nsDOMWindowUtils::ElementFromPoint(float aX, float aY,
                                    bool aFlushLayout,
                                    nsIDOMElement** aReturn)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1138,8 +1148,8 @@ CanvasToImageSurface(nsIDOMHTMLCanvasElement* aCanvas)
 NS_IMETHODIMP
 nsDOMWindowUtils::CompareCanvases(nsIDOMHTMLCanvasElement *aCanvas1,
                                   nsIDOMHTMLCanvasElement *aCanvas2,
-                                  PRUint32* aMaxDifference,
-                                  PRUint32* retVal)
+                                  uint32_t* aMaxDifference,
+                                  uint32_t* retVal)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -1160,10 +1170,10 @@ nsDOMWindowUtils::CompareCanvases(nsIDOMHTMLCanvasElement *aCanvas1,
 
   int v;
   gfxIntSize size = img1->GetSize();
-  PRUint32 stride = img1->Stride();
+  uint32_t stride = img1->Stride();
 
   // we can optimize for the common all-pass case
-  if (stride == (PRUint32) size.width * 4) {
+  if (stride == (uint32_t) size.width * 4) {
     v = memcmp(img1->Data(), img2->Data(), size.width * size.height * 4);
     if (v == 0) {
       if (aMaxDifference)
@@ -1173,8 +1183,8 @@ nsDOMWindowUtils::CompareCanvases(nsIDOMHTMLCanvasElement *aCanvas1,
     }
   }
 
-  PRUint32 dc = 0;
-  PRUint32 different = 0;
+  uint32_t dc = 0;
+  uint32_t different = 0;
 
   for (int j = 0; j < size.height; j++) {
     unsigned char *p1 = img1->Data() + j*stride;
@@ -1183,14 +1193,14 @@ nsDOMWindowUtils::CompareCanvases(nsIDOMHTMLCanvasElement *aCanvas1,
 
     if (v) {
       for (int i = 0; i < size.width; i++) {
-        if (*(PRUint32*) p1 != *(PRUint32*) p2) {
+        if (*(uint32_t*) p1 != *(uint32_t*) p2) {
 
           different++;
 
-          dc = NS_MAX((PRUint32)abs(p1[0] - p2[0]), dc);
-          dc = NS_MAX((PRUint32)abs(p1[1] - p2[1]), dc);
-          dc = NS_MAX((PRUint32)abs(p1[2] - p2[2]), dc);
-          dc = NS_MAX((PRUint32)abs(p1[3] - p2[3]), dc);
+          dc = NS_MAX((uint32_t)abs(p1[0] - p2[0]), dc);
+          dc = NS_MAX((uint32_t)abs(p1[1] - p2[1]), dc);
+          dc = NS_MAX((uint32_t)abs(p1[2] - p2[2]), dc);
+          dc = NS_MAX((uint32_t)abs(p1[3] - p2[3]), dc);
         }
 
         p1 += 4;
@@ -1209,6 +1219,11 @@ nsDOMWindowUtils::CompareCanvases(nsIDOMHTMLCanvasElement *aCanvas1,
 NS_IMETHODIMP
 nsDOMWindowUtils::GetIsMozAfterPaintPending(bool *aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
+  NS_ENSURE_ARG_POINTER(aResult);
   *aResult = false;
   nsPresContext* presContext = GetPresContext();
   if (!presContext)
@@ -1220,6 +1235,10 @@ nsDOMWindowUtils::GetIsMozAfterPaintPending(bool *aResult)
 NS_IMETHODIMP
 nsDOMWindowUtils::ClearMozAfterPaintEvents()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsPresContext* presContext = GetPresContext();
   if (!presContext)
     return NS_OK;
@@ -1268,8 +1287,12 @@ nsDOMWindowUtils::SuppressEventHandling(bool aSuppress)
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetScrollXY(bool aFlushLayout, PRInt32* aScrollX, PRInt32* aScrollY)
+nsDOMWindowUtils::GetScrollXY(bool aFlushLayout, int32_t* aScrollX, int32_t* aScrollY)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1298,6 +1321,10 @@ nsDOMWindowUtils::GetScrollXY(bool aFlushLayout, PRInt32* aScrollX, PRInt32* aSc
 NS_IMETHODIMP
 nsDOMWindowUtils::GetRootBounds(nsIDOMClientRect** aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   // Weak ref, since we addref it below
   nsClientRect* rect = new nsClientRect();
   NS_ADDREF(*aResult = rect);
@@ -1331,6 +1358,10 @@ nsDOMWindowUtils::GetRootBounds(nsIDOMClientRect** aResult)
 NS_IMETHODIMP
 nsDOMWindowUtils::GetIMEIsOpen(bool *aState)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(aState);
 
   nsCOMPtr<nsIWidget> widget = GetWidget();
@@ -1351,8 +1382,12 @@ nsDOMWindowUtils::GetIMEIsOpen(bool *aState)
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetIMEStatus(PRUint32 *aState)
+nsDOMWindowUtils::GetIMEStatus(uint32_t *aState)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(aState);
 
   nsCOMPtr<nsIWidget> widget = GetWidget();
@@ -1360,13 +1395,17 @@ nsDOMWindowUtils::GetIMEStatus(PRUint32 *aState)
     return NS_ERROR_FAILURE;
 
   InputContext context = widget->GetInputContext();
-  *aState = static_cast<PRUint32>(context.mIMEState.mEnabled);
+  *aState = static_cast<uint32_t>(context.mIMEState.mEnabled);
   return NS_OK;
 }
 
 NS_IMETHODIMP
 nsDOMWindowUtils::GetFocusedInputType(char** aType)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(aType);
 
   nsCOMPtr<nsIWidget> widget = GetWidget();
@@ -1383,6 +1422,10 @@ NS_IMETHODIMP
 nsDOMWindowUtils::FindElementWithViewId(nsViewID aID,
                                         nsIDOMElement** aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   if (aID == FrameMetrics::ROOT_SCROLL_ID) {
     nsPresContext* presContext = GetPresContext();
     if (!presContext) {
@@ -1429,20 +1472,23 @@ nsDOMWindowUtils::DispatchDOMEventViaPresShell(nsIDOMNode* aTarget,
     return NS_ERROR_DOM_SECURITY_ERR;
   }
 
-  nsPresContext* presContext = GetPresContext();
-  NS_ENSURE_STATE(presContext);
-  nsCOMPtr<nsIPresShell> shell = presContext->GetPresShell();
-  NS_ENSURE_STATE(shell);
   NS_ENSURE_STATE(aEvent);
   aEvent->SetTrusted(aTrusted);
   nsEvent* internalEvent = aEvent->GetInternalNSEvent();
   NS_ENSURE_STATE(internalEvent);
   nsCOMPtr<nsIContent> content = do_QueryInterface(aTarget);
   NS_ENSURE_STATE(content);
+  nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
+  if (content->OwnerDoc()->GetWindow() != window) {
+    return NS_ERROR_DOM_HIERARCHY_REQUEST_ERR;
+  }
+  nsCOMPtr<nsIDocument> targetDoc = content->GetCurrentDoc();
+  NS_ENSURE_STATE(targetDoc);
+  nsRefPtr<nsIPresShell> targetShell = targetDoc->GetShell();
+  NS_ENSURE_STATE(targetShell);
 
   nsEventStatus status = nsEventStatus_eIgnore;
-  shell->HandleEventWithTarget(internalEvent, nullptr, content,
-                               &status);
+  targetShell->HandleEventWithTarget(internalEvent, nullptr, content, &status);
   *aRetVal = (status != nsEventStatus_eConsumeNoDefault);
   return NS_OK;
 }
@@ -1471,7 +1517,7 @@ nsDOMWindowUtils::SendCompositionEvent(const nsAString& aType,
     return NS_ERROR_FAILURE;
   }
 
-  PRUint32 msg;
+  uint32_t msg;
   if (aType.EqualsLiteral("compositionstart")) {
     msg = NS_COMPOSITION_START;
   } else if (aType.EqualsLiteral("compositionend")) {
@@ -1496,7 +1542,7 @@ nsDOMWindowUtils::SendCompositionEvent(const nsAString& aType,
 }
 
 static void
-AppendClause(PRInt32 aClauseLength, PRUint32 aClauseAttr,
+AppendClause(int32_t aClauseLength, uint32_t aClauseAttr,
              nsTArray<nsTextRange>* aRanges)
 {
   NS_PRECONDITION(aRanges, "aRange is null");
@@ -1519,14 +1565,14 @@ AppendClause(PRInt32 aClauseLength, PRUint32 aClauseAttr,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::SendTextEvent(const nsAString& aCompositionString,
-                                PRInt32 aFirstClauseLength,
-                                PRUint32 aFirstClauseAttr,
-                                PRInt32 aSecondClauseLength,
-                                PRUint32 aSecondClauseAttr,
-                                PRInt32 aThirdClauseLength,
-                                PRUint32 aThirdClauseAttr,
-                                PRInt32 aCaretStart,
-                                PRInt32 aCaretLength)
+                                int32_t aFirstClauseLength,
+                                uint32_t aFirstClauseAttr,
+                                int32_t aSecondClauseLength,
+                                uint32_t aSecondClauseAttr,
+                                int32_t aThirdClauseLength,
+                                uint32_t aThirdClauseAttr,
+                                int32_t aCaretStart,
+                                int32_t aCaretLength)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -1548,8 +1594,8 @@ nsDOMWindowUtils::SendTextEvent(const nsAString& aCompositionString,
   AppendClause(aFirstClauseLength,  aFirstClauseAttr, &textRanges);
   AppendClause(aSecondClauseLength, aSecondClauseAttr, &textRanges);
   AppendClause(aThirdClauseLength,  aThirdClauseAttr, &textRanges);
-  PRInt32 len = aFirstClauseLength + aSecondClauseLength + aThirdClauseLength;
-  NS_ENSURE_TRUE(len == 0 || PRUint32(len) == aCompositionString.Length(),
+  int32_t len = aFirstClauseLength + aSecondClauseLength + aThirdClauseLength;
+  NS_ENSURE_TRUE(len == 0 || uint32_t(len) == aCompositionString.Length(),
                  NS_ERROR_FAILURE);
 
   if (aCaretStart >= 0) {
@@ -1573,9 +1619,9 @@ nsDOMWindowUtils::SendTextEvent(const nsAString& aCompositionString,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SendQueryContentEvent(PRUint32 aType,
-                                        PRUint32 aOffset, PRUint32 aLength,
-                                        PRInt32 aX, PRInt32 aY,
+nsDOMWindowUtils::SendQueryContentEvent(uint32_t aType,
+                                        uint32_t aOffset, uint32_t aLength,
+                                        int32_t aX, int32_t aY,
                                         nsIQueryContentEventResult **aResult)
 {
   *aResult = nullptr;
@@ -1667,8 +1713,8 @@ nsDOMWindowUtils::SendQueryContentEvent(PRUint32 aType,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::SendSelectionSetEvent(PRUint32 aOffset,
-                                        PRUint32 aLength,
+nsDOMWindowUtils::SendSelectionSetEvent(uint32_t aOffset,
+                                        uint32_t aLength,
                                         bool aReverse,
                                         bool *aResult)
 {
@@ -1712,7 +1758,7 @@ nsDOMWindowUtils::SendContentCommandEvent(const nsAString& aType,
   if (!widget)
     return NS_ERROR_FAILURE;
 
-  PRInt32 msg;
+  int32_t msg;
   if (aType.EqualsLiteral("cut"))
     msg = NS_CONTENT_COMMAND_CUT;
   else if (aType.EqualsLiteral("copy"))
@@ -1785,6 +1831,10 @@ nsDOMWindowUtils::GetVisitedDependentComputedStyle(
 NS_IMETHODIMP
 nsDOMWindowUtils::EnterModalState()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1795,6 +1845,10 @@ nsDOMWindowUtils::EnterModalState()
 NS_IMETHODIMP
 nsDOMWindowUtils::LeaveModalState()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1805,6 +1859,10 @@ nsDOMWindowUtils::LeaveModalState()
 NS_IMETHODIMP
 nsDOMWindowUtils::EnterModalStateWithWindow(nsIDOMWindow **aWindow)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1816,6 +1874,10 @@ nsDOMWindowUtils::EnterModalStateWithWindow(nsIDOMWindow **aWindow)
 NS_IMETHODIMP
 nsDOMWindowUtils::LeaveModalStateWithWindow(nsIDOMWindow *aWindow)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1826,6 +1888,10 @@ nsDOMWindowUtils::LeaveModalStateWithWindow(nsIDOMWindow *aWindow)
 NS_IMETHODIMP
 nsDOMWindowUtils::IsInModalState(bool *retval)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1838,7 +1904,6 @@ nsDOMWindowUtils::GetParent(const JS::Value& aObject,
                             JSContext* aCx,
                             JS::Value* aParent)
 {
-  // This wasn't privileged in the past, but better to expose less than more.
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
   }
@@ -1862,8 +1927,12 @@ nsDOMWindowUtils::GetParent(const JS::Value& aObject,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetOuterWindowID(PRUint64 *aWindowID)
+nsDOMWindowUtils::GetOuterWindowID(uint64_t *aWindowID)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -1873,8 +1942,12 @@ nsDOMWindowUtils::GetOuterWindowID(PRUint64 *aWindowID)
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetCurrentInnerWindowID(PRUint64 *aWindowID)
+nsDOMWindowUtils::GetCurrentInnerWindowID(uint64_t *aWindowID)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_TRUE(window, NS_ERROR_NOT_AVAILABLE);
 
@@ -1921,6 +1994,10 @@ nsDOMWindowUtils::ResumeTimeouts()
 NS_IMETHODIMP
 nsDOMWindowUtils::GetLayerManagerType(nsAString& aType)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsIWidget> widget = GetWidget();
   if (!widget)
     return NS_ERROR_FAILURE;
@@ -1937,6 +2014,10 @@ nsDOMWindowUtils::GetLayerManagerType(nsAString& aType)
 NS_IMETHODIMP
 nsDOMWindowUtils::StartFrameTimeRecording()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsIWidget> widget = GetWidget();
   if (!widget)
     return NS_ERROR_FAILURE;
@@ -1951,8 +2032,12 @@ nsDOMWindowUtils::StartFrameTimeRecording()
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::StopFrameTimeRecording(PRUint32 *frameCount, float **frames)
+nsDOMWindowUtils::StopFrameTimeRecording(uint32_t *frameCount, float **frames)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(frameCount);
   NS_ENSURE_ARG_POINTER(frames);
 
@@ -1975,7 +2060,7 @@ nsDOMWindowUtils::StopFrameTimeRecording(PRUint32 *frameCount, float **frames)
       return NS_ERROR_OUT_OF_MEMORY;
 
     /* copy over the frame times into the array we just allocated */
-    for (PRUint32 i = 0; i < *frameCount; i++) {
+    for (uint32_t i = 0; i < *frameCount; i++) {
       (*frames)[i] = frameTimes[i];
     }
   }
@@ -2007,7 +2092,7 @@ ComputeAnimationValue(nsCSSProperty aProperty,
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::AdvanceTimeAndRefresh(PRInt64 aMilliseconds)
+nsDOMWindowUtils::AdvanceTimeAndRefresh(int64_t aMilliseconds)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -2079,10 +2164,14 @@ nsDOMWindowUtils::ComputeAnimationDistance(nsIDOMElement* aElement,
 
 nsresult
 nsDOMWindowUtils::RenderDocument(const nsRect& aRect,
-                                 PRUint32 aFlags,
+                                 uint32_t aFlags,
                                  nscolor aBackgroundColor,
                                  gfxContext* aThebesContext)
 {
+    if (!IsUniversalXPConnectCapable()) {
+      return NS_ERROR_DOM_SECURITY_ERR;
+    }
+
     nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
     NS_ENSURE_TRUE(window, NS_ERROR_FAILURE);
 
@@ -2105,8 +2194,12 @@ nsDOMWindowUtils::RenderDocument(const nsRect& aRect,
 }
 
 NS_IMETHODIMP 
-nsDOMWindowUtils::GetCursorType(PRInt16 *aCursor)
+nsDOMWindowUtils::GetCursorType(int16_t *aCursor)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ENSURE_ARG_POINTER(aCursor);
 
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
@@ -2167,6 +2260,10 @@ nsDOMWindowUtils::GoOnline()
 NS_IMETHODIMP
 nsDOMWindowUtils::GetDisplayDPI(float *aDPI)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsIWidget> widget = GetWidget();
   if (!widget)
     return NS_ERROR_FAILURE;
@@ -2178,7 +2275,7 @@ nsDOMWindowUtils::GetDisplayDPI(float *aDPI)
 
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetOuterWindowWithId(PRUint64 aWindowID,
+nsDOMWindowUtils::GetOuterWindowWithId(uint64_t aWindowID,
                                        nsIDOMWindow** aWindow)
 {
   if (!IsUniversalXPConnectCapable()) {
@@ -2192,7 +2289,12 @@ nsDOMWindowUtils::GetOuterWindowWithId(PRUint64 aWindowID,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::WrapDOMFile(nsIFile *aFile,
-                              nsIDOMFile **aDOMFile) {
+                              nsIDOMFile **aDOMFile)
+{
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   NS_ADDREF(*aDOMFile = new nsDOMFileFile(aFile));
   return NS_OK;
 }
@@ -2281,6 +2383,10 @@ nsDOMWindowUtils::GetMayHaveTouchEventListeners(bool* aResult)
 NS_IMETHODIMP
 nsDOMWindowUtils::CheckAndClearPaintedState(nsIDOMElement* aElement, bool* aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   if (!aElement) {
     return NS_ERROR_INVALID_ARG;
   }
@@ -2319,7 +2425,7 @@ nsDOMWindowUtils::PreventFurtherDialogs()
 static nsresult
 GetFileOrBlob(const nsAString& aName, const jsval& aBlobParts,
               const jsval& aParameters, JSContext* aCx,
-              PRUint8 aOptionalArgCount, nsISupports** aResult)
+              uint8_t aOptionalArgCount, nsISupports** aResult)
 {
   if (!IsUniversalXPConnectCapable()) {
     return NS_ERROR_DOM_SECURITY_ERR;
@@ -2352,8 +2458,12 @@ GetFileOrBlob(const nsAString& aName, const jsval& aBlobParts,
 NS_IMETHODIMP
 nsDOMWindowUtils::GetFile(const nsAString& aName, const jsval& aBlobParts,
                           const jsval& aParameters, JSContext* aCx,
-                          PRUint8 aOptionalArgCount, nsIDOMFile** aResult)
+                          uint8_t aOptionalArgCount, nsIDOMFile** aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsISupports> file;
   nsresult rv = GetFileOrBlob(aName, aBlobParts, aParameters, aCx,
                               aOptionalArgCount, getter_AddRefs(file));
@@ -2367,14 +2477,15 @@ nsDOMWindowUtils::GetFile(const nsAString& aName, const jsval& aBlobParts,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::GetBlob(const jsval& aBlobParts, const jsval& aParameters,
-                          JSContext* aCx, PRUint8 aOptionalArgCount,
+                          JSContext* aCx, uint8_t aOptionalArgCount,
                           nsIDOMBlob** aResult)
 {
-  nsAutoString name;
-  name.SetIsVoid(true);
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
 
   nsCOMPtr<nsISupports> blob;
-  nsresult rv = GetFileOrBlob(name, aBlobParts, aParameters, aCx,
+  nsresult rv = GetFileOrBlob(NullString(), aBlobParts, aParameters, aCx,
                               aOptionalArgCount, getter_AddRefs(blob));
   NS_ENSURE_SUCCESS(rv, rv);
 
@@ -2386,8 +2497,11 @@ nsDOMWindowUtils::GetBlob(const jsval& aBlobParts, const jsval& aParameters,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::GetFileId(const jsval& aFile, JSContext* aCx,
-                            PRInt64* aResult)
+                            int64_t* aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
 
   if (!JSVAL_IS_PRIMITIVE(aFile)) {
     JSObject* obj = JSVAL_TO_OBJECT(aFile);
@@ -2414,8 +2528,8 @@ nsDOMWindowUtils::GetFileId(const jsval& aFile, JSContext* aCx,
 
 NS_IMETHODIMP
 nsDOMWindowUtils::GetFileReferences(const nsAString& aDatabaseName,
-                                    PRInt64 aId, PRInt32* aRefCnt,
-                                    PRInt32* aDBRefCnt, PRInt32* aSliceRefCnt,
+                                    int64_t aId, int32_t* aRefCnt,
+                                    int32_t* aDBRefCnt, int32_t* aSliceRefCnt,
                                     bool* aResult)
 {
   if (!IsUniversalXPConnectCapable()) {
@@ -2462,6 +2576,10 @@ nsDOMWindowUtils::GetFileReferences(const nsAString& aDatabaseName,
 NS_IMETHODIMP
 nsDOMWindowUtils::IsIncrementalGCEnabled(JSContext* cx, bool* aResult)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   *aResult = js::IsIncrementalGCEnabled(JS_GetRuntime(cx));
   return NS_OK;
 }
@@ -2469,6 +2587,10 @@ nsDOMWindowUtils::IsIncrementalGCEnabled(JSContext* cx, bool* aResult)
 NS_IMETHODIMP
 nsDOMWindowUtils::StartPCCountProfiling(JSContext* cx)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   js::StartPCCountProfiling(cx);
   return NS_OK;
 }
@@ -2476,6 +2598,10 @@ nsDOMWindowUtils::StartPCCountProfiling(JSContext* cx)
 NS_IMETHODIMP
 nsDOMWindowUtils::StopPCCountProfiling(JSContext* cx)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   js::StopPCCountProfiling(cx);
   return NS_OK;
 }
@@ -2483,20 +2609,32 @@ nsDOMWindowUtils::StopPCCountProfiling(JSContext* cx)
 NS_IMETHODIMP
 nsDOMWindowUtils::PurgePCCounts(JSContext* cx)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   js::PurgePCCounts(cx);
   return NS_OK;
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetPCCountScriptCount(JSContext* cx, PRInt32 *result)
+nsDOMWindowUtils::GetPCCountScriptCount(JSContext* cx, int32_t *result)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   *result = js::GetPCCountScriptCount(cx);
   return NS_OK;
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetPCCountScriptSummary(PRInt32 script, JSContext* cx, nsAString& result)
+nsDOMWindowUtils::GetPCCountScriptSummary(int32_t script, JSContext* cx, nsAString& result)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   JSString *text = js::GetPCCountScriptSummary(cx, script);
   if (!text)
     return NS_ERROR_FAILURE;
@@ -2510,8 +2648,12 @@ nsDOMWindowUtils::GetPCCountScriptSummary(PRInt32 script, JSContext* cx, nsAStri
 }
 
 NS_IMETHODIMP
-nsDOMWindowUtils::GetPCCountScriptContents(PRInt32 script, JSContext* cx, nsAString& result)
+nsDOMWindowUtils::GetPCCountScriptContents(int32_t script, JSContext* cx, nsAString& result)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   JSString *text = js::GetPCCountScriptContents(cx, script);
   if (!text)
     return NS_ERROR_FAILURE;
@@ -2527,6 +2669,10 @@ nsDOMWindowUtils::GetPCCountScriptContents(PRInt32 script, JSContext* cx, nsAStr
 NS_IMETHODIMP
 nsDOMWindowUtils::GetPaintingSuppressed(bool *aPaintingSuppressed)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_TRUE(window, NS_ERROR_FAILURE);
   nsIDocShell *docShell = window->GetDocShell();
@@ -2594,6 +2740,10 @@ nsresult
 nsDOMWindowUtils::RemoteFrameFullscreenChanged(nsIDOMElement* aFrameElement,
                                             const nsAString& aNewOrigin)
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -2607,6 +2757,10 @@ nsDOMWindowUtils::RemoteFrameFullscreenChanged(nsIDOMElement* aFrameElement,
 nsresult
 nsDOMWindowUtils::RemoteFrameFullscreenReverted()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
   NS_ENSURE_STATE(window);
 
@@ -2620,6 +2774,22 @@ nsDOMWindowUtils::RemoteFrameFullscreenReverted()
 nsresult
 nsDOMWindowUtils::ExitFullscreen()
 {
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
   nsIDocument::ExitFullScreen(/* async = */ false);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDOMWindowUtils::AllowScriptsToClose()
+{
+  if (!IsUniversalXPConnectCapable()) {
+    return NS_ERROR_DOM_SECURITY_ERR;
+  }
+  nsCOMPtr<nsPIDOMWindow> window = do_QueryReferent(mWindow);
+  NS_ENSURE_STATE(window);
+  static_cast<nsGlobalWindow*>(window.get())->AllowScriptsToClose();
   return NS_OK;
 }

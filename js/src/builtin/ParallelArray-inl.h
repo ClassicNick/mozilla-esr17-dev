@@ -14,6 +14,22 @@
 
 namespace js {
 
+inline bool
+ParallelArrayObject::IndexInfo::bump()
+{
+    JS_ASSERT(isInitialized());
+    JS_ASSERT(indices.length() > 0);
+
+    uint32_t d = indices.length() - 1;
+    while (++indices[d] == dimensions[d]) {
+        if (d == 0)
+            return false;
+        indices[d--] = 0;
+    }
+
+    return true;
+}
+
 inline uint32_t
 ParallelArrayObject::IndexInfo::scalarLengthOfDimensions()
 {
@@ -81,7 +97,6 @@ ParallelArrayObject::IndexInfo::initialize(uint32_t space)
 
     // Reserve indices.
     return indices.reserve(ndims) && indices.resize(space);
-
 }
 
 inline bool
@@ -166,19 +181,6 @@ inline bool
 ParallelArrayObject::isOneDimensional()
 {
     return dimensionArray()->getDenseArrayInitializedLength() == 1;
-}
-
-inline bool
-ParallelArrayObject::inOutermostDimensionRange(uint32_t index)
-{
-    return index < outermostDimension();
-}
-
-inline bool
-ParallelArrayObject::inOutermostDimensionRange(JSContext *cx, HandleId id)
-{
-    uint32_t i;
-    return js_IdIsIndex(id, &i) && inOutermostDimensionRange(i);
 }
 
 inline bool
