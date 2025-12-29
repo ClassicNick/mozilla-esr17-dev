@@ -864,8 +864,6 @@ void imgLoader::GlobalInit()
   sMemReporter = new imgMemoryReporter();
   NS_RegisterMemoryMultiReporter(sMemReporter);
   NS_RegisterMemoryReporter(new NS_MEMORY_REPORTER_NAME(ImagesContentUsedUncompressed));
-  
-  return NS_OK;
 }
 
 nsresult imgLoader::InitCache()
