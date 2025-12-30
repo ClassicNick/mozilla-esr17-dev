@@ -2407,7 +2407,7 @@ Loader::StartAlternateLoads()
 }
 
 static PLDHashOperator
-TraverseSheet(URIAndPrincipalHashKey*,
+TraverseSheet(URIPrincipalAndCORSModeHashKey*,
               nsCSSStyleSheet* aSheet,
               void* aClosure)
 {
